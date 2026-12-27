@@ -39,7 +39,8 @@ function openMovieStream(url,duration,position,hasAudio,fallback){
     requestId++
     if(controller)controller.abort()
     clearTimeout(timer)
-    timer=setTimeout(request,100)
+    // Coalesce CH auto-repeats before launching another FFmpeg process.
+    timer=setTimeout(request,hold&&hold.repeating?450:100)
   }
   function idle(){
     if(!buffer.updating)return Promise.resolve()

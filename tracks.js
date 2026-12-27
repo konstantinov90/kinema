@@ -1,4 +1,11 @@
-var stopStream=null
+var stopStream=null, direct=null
+function movieTime(){
+  if(!direct)return film.currentTime
+  return direct.target===null?direct.origin+film.currentTime:direct.target
+}
+function movieDuration(){
+  return direct?tracks.duration:film.duration
+}
 function disconnectStream(){
   if(stopStream)stopStream()
   stopStream=null
@@ -124,6 +131,20 @@ function captions(){
     track.srclang=t.language
     track.default=true
     track.src=result.url
+    // A direct MP4 starts at the preceding keyframe, while VTT uses movie time.
+    var offset=direct?direct.origin:0
+    if(offset)track.onload=function(){
+      if(token!==subtitleGeneration||!track.track.cues)return
+      var cues=Array.prototype.slice.call(track.track.cues)
+      for(var i=0;i<cues.length;i++){
+        var cue=cues[i]
+        if(cue.endTime<=offset)track.track.removeCue(cue)
+        else{
+          cue.startTime=Math.max(0,cue.startTime-offset)
+          cue.endTime-=offset
+        }
+      }
+    }
     track.onerror=function(){
       if(token===subtitleGeneration)el('error').textContent='Не удалось загрузить субтитры.'
     }
@@ -131,7 +152,59 @@ function captions(){
     if(track.track)track.track.mode='showing'
   },token)
 }
-function prepareMovie(autoplay,legacy){
+// TVs without working MediaSource can still play fragmented MP4 directly.
+// HEAD gives the exact keyframe origin without starting a second encoder.
+function openDirect(url,at,autoplay,generation){
+  var state=direct={target:at,origin:0,play:autoplay}, request,timer
+  function fail(){
+    if(generation!==mediaGeneration||direct!==state)return
+    resumeAt=movieTime()
+    prepareMovie(state.play,'file')
+  }
+  function load(extra){
+    var src=url+'/'+Math.floor(Math.min(state.target+(extra||0),tracks.duration-0.01))
+    request=new XMLHttpRequest()
+    request.open('HEAD',src)
+    request.onerror=request.ontimeout=fail
+    request.timeout=15000
+    request.onload=function(){
+      if(generation!==mediaGeneration||request.status!==200)return fail()
+      var origin=Number(request.getResponseHeader('X-Media-Start'))
+      // A ten-second skip can land on the very same long GOP.
+      if(origin<=state.forwardFrom&&state.target+(extra||0)<tracks.duration-1&&(extra||0)<16)
+        return load(extra?extra*2:2)
+      state.origin=origin
+      film.src=src
+      film.autoplay=state.play
+      captions()
+      if(state.play)start()
+    }
+    request.send()
+  }
+  state.seek=function(to){
+    if(!resumePending)state.play=!film.paused
+    state.forwardFrom=to>movieTime()?state.origin:-1
+    resumePending=true
+    state.target=Math.min(to,Math.max(0,tracks.duration-0.1))
+    film.pause()
+    film.removeAttribute('src')
+    film.load()
+    request.abort()
+    clearTimeout(timer)
+    timer=setTimeout(load,350)
+  }
+  film.removeAttribute('src')
+  film.load()
+  film.addEventListener('error',fail)
+  load()
+  return function(){
+    direct=null
+    clearTimeout(timer)
+    request.abort()
+    film.removeEventListener('error',fail)
+  }
+}
+function prepareMovie(autoplay,mode){
   disconnectStream()
   var generation=++mediaGeneration
   resetSeek()
@@ -139,14 +212,14 @@ function prepareMovie(autoplay,legacy){
   film.pause()
   film.autoplay=autoplay
   el('error').textContent=''
-  if(!legacy&&typeof openMovieStream==='function'){
-    var at=resumeAt===null?readPosition(currentMovie):resumeAt
-    if(at>=tracks.duration)at=0
-    var url='/mkv/'+currentMovie.id+'/stream/'+audioIndex+'.mp4'
+  var at=resumeAt===null?readPosition(currentMovie):resumeAt
+  if(at>=tracks.duration)at=0
+  var url='/mkv/'+currentMovie.id+'/stream/'+audioIndex+'.mp4'
+  if(!mode&&typeof openMovieStream==='function'){
     stopStream=openMovieStream(url,tracks.duration,at,audioIndex!==-1,function(){
       if(generation!==mediaGeneration)return
       if(!resumePending)resumeAt=film.currentTime
-      prepareMovie(autoplay,true)
+      prepareMovie(autoplay,'direct')
     })
     if(stopStream){
       el('preparing').textContent=''
@@ -154,6 +227,11 @@ function prepareMovie(autoplay,legacy){
       if(autoplay)start()
       return
     }
+  }
+  if(mode!=='file'&&tracks.duration>0){
+    el('preparing').textContent='Запуск потока…'
+    stopStream=openDirect(url,at,autoplay,generation)
+    return
   }
   el('preparing').textContent='Подготовка видео…'
   requestTrack('prepare/'+audioIndex+'.mp4',generation,function(result){
@@ -206,7 +284,7 @@ function openTracks(){
     if(!resumePending){
       resumePlaying=!film.paused
       savePosition()
-      resumeAt=film.currentTime
+      resumeAt=movieTime()
     }
     audioIndex=index
     prepareMovie(resumePlaying)

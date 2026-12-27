@@ -84,7 +84,7 @@ function markPosition(button){
 }
 function savePosition(){
   if(!currentMovie||resumePending||!film.readyState||film.error)return
-  var at=film.ended?0:Math.floor(film.currentTime)
+  var at=film.ended?0:Math.floor(movieTime())
   if(at===savedSecond)return
   try{
     if(at>0)localStorage.setItem(positionKey(currentMovie),String(at))
@@ -96,6 +96,12 @@ film.onloadedmetadata=function(){
   if(!currentMovie||!resumePending)return
   var at=resumeAt===null?readPosition(currentMovie):resumeAt
   resumeAt=null
+  if(direct){
+    at=direct.target-direct.origin
+    if(!film.seekable.length||film.seekable.end(0)<at)at=0
+    direct.target=null
+    el('preparing').textContent=''
+  }
   if(at>0&&at<film.duration)film.currentTime=at
   resumePending=false
 }
@@ -175,9 +181,9 @@ function clock(t){
   return Math.floor(seconds/60)+':'+('0'+seconds%60).slice(-2)
 }
 function updateTime(){
-  var duration=isFinite(film.duration)?film.duration:0
-  el('progress').value=duration?film.currentTime/duration:0
-  el('time').textContent=clock(film.currentTime)+' / '+clock(duration)
+  var duration=isFinite(movieDuration())?movieDuration():0
+  el('progress').value=duration?movieTime()/duration:0
+  el('time').textContent=clock(movieTime())+' / '+clock(duration)
 }
 var hold=null, holdTimeout, pendingTap=null, tapTimer
 var doubleTapMs=350, holdMs=450, seekInterval=320, repeatGap=380
@@ -210,13 +216,16 @@ window.addEventListener('keyup',function(e){
   }else resetSeek()
 },true)
 function seekBy(step,seconds){
-  if(player.hidden||!trackPanel.hidden||!isFinite(film.duration)||film.duration<=0)return
+  var duration=movieDuration()
+  if(player.hidden||!trackPanel.hidden||!isFinite(duration)||duration<=0)return
   var label=seconds===300?'5 мин':seconds+' с'
   el('speed').textContent=step<0?'← '+label:label+' →'
-  film.currentTime=Math.max(0,Math.min(film.duration,film.currentTime+step*seconds))
+  var target=Math.max(0,Math.min(duration,movieTime()+step*seconds))
+  if(direct)direct.seek(target)
+  else film.currentTime=target
   updateTime()
   reveal()
-  return film.currentTime>0&&film.currentTime<film.duration
+  return target>0&&target<duration
 }
 function expireSeek(){
   // Missing keyup must never keep a fast seek running.
@@ -282,7 +291,7 @@ film.onplay=film.onpause=playbackChanged
 film.ondurationchange=updateTime
 film.ontimeupdate=function(){
   updateTime()
-  if(Math.abs(film.currentTime-savedSecond)>=2)savePosition()
+  if(Math.abs(movieTime()-savedSecond)>=2)savePosition()
 }
 el('toggle').onclick=toggle
 el('full').onclick=function(){
