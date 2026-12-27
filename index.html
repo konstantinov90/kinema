@@ -9,9 +9,10 @@ h1{font-size:4vw;letter-spacing:-.04em;margin:0}
 button{color:inherit;background:#242f40;border:2px solid transparent;border-radius:12px;padding:.65em 1em;font:inherit;cursor:pointer}
 button:focus,body:not(.keys):not(.remote) button:hover{outline:none;background:#a4f6da;color:#102332}
 button:focus{outline:3px solid white;outline-offset:3px}
-.remote,.remote *{cursor:none}
+.remote:not(.moving),.remote:not(.moving) *{cursor:none}
 /* Some TV browsers ignore cursor:none but render a custom cursor. */
-.remote #player,.remote #player *{cursor:url("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7") 0 0,none!important}
+.remote:not(.moving) #player,.remote:not(.moving) #player *{cursor:url("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7") 0 0,none!important}
+.remote.moving,.remote.moving #player,.remote.moving video{cursor:default}
 header button{font-size:.85em;margin-left:.7em}
 header h1{margin-right:auto}
 #english[aria-pressed=true]:not(:focus){color:#a4f6da;border-color:currentColor}
@@ -50,7 +51,7 @@ video::cue{background-color:rgba(0,0,0,.7);color:white}
 <header><h1>Домашнее кино</h1>
 <button id="english" aria-pressed="false" aria-label="Всегда включать английскую озвучку и субтитры при наличии" title="Всегда включать английскую озвучку и субтитры при наличии">Английский · выкл</button>
 <button id="refresh">Обновить</button></header>
-<p id="hint" hidden>Стрелки — выбор · OK — открыть · CH+ / CH− — следующий / предыдущий фильм</p>
+<p id="hint" hidden>Стрелки — выбор · OK — открыть · В плеере CH± — перемотка · дважды — смена фильма</p>
 <div id="diagnostics" aria-live="polite"></div>
 <p id="info">Загрузка…</p>
 <button id="up" hidden>← На уровень выше</button>
@@ -62,7 +63,7 @@ video::cue{background-color:rgba(0,0,0,.7);color:white}
 <div id="toolbar"><button id="back">← К фильмам</button><span id="title"></span><button id="tracks" hidden>Звук и субтитры</button><button id="full">На весь экран</button></div>
 <div id="preparing" role="status"></div><p id="error"></p>
 <div id="status"><progress id="progress" max="1" value="0"></progress>
-<span id="time"></span><button id="toggle">Пауза</button><span id="speed">← 10 с · 10 с →</span></div>
+<span id="time"></span><button id="toggle">Пауза</button><span id="speed">CH− / CH+ · ±10 с · дважды — смена фильма</span></div>
 <aside id="trackPanel" hidden aria-label="Звук и субтитры"><button id="closeTracks">← К фильму</button><div id="trackChoices"></div></aside></section>
 <script src="/mkv-player.js"></script>
 <script src="/tracks.js"></script>
@@ -121,46 +122,26 @@ function reveal(){
 function fullscreen(){
   return document.fullscreenElement||document.webkitFullscreenElement
 }
-var samsung=/Tizen|SamsungBrowser.*TV/i.test(navigator.userAgent)
-var nativeVideo=(samsung&&!player.requestPointerLock)||/[?&]native=1(?:&|$)/.test(location.search)
-var lockTarget=null
-function pointerLocked(){
-  return document.pointerLockElement===player||document.pointerLockElement===film
+var samsung=/Tizen|SamsungBrowser.*TV|Samsung.*Smart[- ]?TV/i.test(navigator.userAgent)
+var nativeVideo=/[?&]native=1(?:&|$)/.test(location.search)
+var cursorTimer
+function hideCursor(){
+  clearTimeout(cursorTimer)
+  document.body.classList.remove('moving')
 }
-function releasePointer(){
-  lockTarget=null
-  if(pointerLocked())document.exitPointerLock()
+function cursorMoved(){
+  if(!samsung)return
+  document.body.classList.add('moving')
+  clearTimeout(cursorTimer)
+  cursorTimer=setTimeout(hideCursor,600)
 }
-function lockFailed(){
-  if(!lockTarget)return
-  lockTarget=null
-  nativeVideo=true
-}
-document.addEventListener('pointerlockerror',lockFailed)
-document.addEventListener('pointerlockchange',function(){
-  point=null
-  if(pointerLocked()&&document.pointerLockElement!==lockTarget)releasePointer()
-})
-window.addEventListener('pagehide',releasePointer)
 function changeScreen(enter){
-  if(!enter)releasePointer()
   if(!!fullscreen()===enter)return
   var videoOnly=currentMovie&&!currentMovie.audio&&currentMovie.ext!=='mkv'&&nativeVideo&&(film.requestFullscreen||film.webkitRequestFullscreen)
   var target=enter?(videoOnly?film:player):document
   var method=enter?(target.requestFullscreen||target.webkitRequestFullscreen):(document.exitFullscreen||document.webkitExitFullscreen)
   if(!method)return
-  // Fullscreen consumes the user gesture, so request pointer lock first.
-  if(enter&&samsung&&target.requestPointerLock){
-    lockTarget=target
-    try{
-      var lock=target.requestPointerLock()
-      if(lock&&lock.catch)lock.catch(lockFailed)
-    }catch(err){lockFailed()}
-  }
-  function failed(){
-    releasePointer()
-    reveal()
-  }
+  function failed(){reveal()}
   try{
     var result=method.call(target)
     if(result&&result.catch)result.catch(failed)
@@ -168,7 +149,7 @@ function changeScreen(enter){
 }
 function screenChanged(){
   resetSeek()
-  if(fullscreen()!==lockTarget)releasePointer()
+  hideCursor()
   if(player.hidden){
     if(fullscreen())changeScreen(false)
     if(previous)previous.focus()
@@ -198,76 +179,84 @@ function updateTime(){
   el('progress').value=duration?film.currentTime/duration:0
   el('time').textContent=clock(film.currentTime)+' / '+clock(duration)
 }
-var hold=null, holdTimeout, repeatTimer, pendingWheel, ignoreWheelUntil=0
+var hold=null, holdTimeout, repeatTimer, pendingTap=null, tapTimer
+var doubleTapMs=350, holdMs=450
 function resetSeek(){
-  clearTimeout(pendingWheel)
-  pendingWheel=null
+  clearTimeout(tapTimer)
   clearTimeout(holdTimeout)
-  clearInterval(repeatTimer)
-  hold=null
-  el('speed').textContent='← 10 с · 10 с →'
+  clearTimeout(repeatTimer)
+  hold=pendingTap=null
+  el('speed').textContent='CH− / CH+ · ±10 с · дважды — смена фильма'
 }
 window.addEventListener('blur',resetSeek)
+window.addEventListener('pagehide',resetSeek)
 document.addEventListener('visibilitychange',resetSeek)
 function remoteKey(e){
   if(!player.hidden){
     if(e.keyCode===412||e.key==='MediaRewind')return 37
     if(e.keyCode===417||e.key==='MediaFastForward')return 39
   }
-  var keys={ArrowLeft:37,ArrowUp:38,ArrowRight:39,ArrowDown:40,Left:37,Up:38,Right:39,Down:40,Enter:13}
+  var keys={ChannelUp:427,ChannelDown:428,MediaTrackNext:427,MediaTrackPrevious:428,PageUp:33,PageDown:34,ArrowLeft:37,ArrowUp:38,ArrowRight:39,ArrowDown:40,Left:37,Up:38,Right:39,Down:40,Enter:13}
   return keys[e.key]||keys[e.code]||e.keyCode||e.which
 }
 window.addEventListener('keyup',function(e){
   var k=remoteKey(e)
-  if(player.hidden&&folder&&([8,27,10009,461].indexOf(k)>=0||e.key==='BrowserBack'||e.key==='GoBack')){
-    e.preventDefault()
-    if(!e.repeat)history.back()
-    return
-  }
   traceKey(e,k)
-  var channel=channelStep(e,k)
-  if(channel){
-    if(channel===heldChannel)heldChannel=0
-    ignoreWheelUntil=Date.now()+350
-  }
-  if(hold&&k===hold.key)resetSeek()
+  if(heldChannel===k)heldChannel=0
+  if(!hold||hold.key!==k)return
+  if(hold.channel){
+    e.preventDefault()
+    finishChannel()
+  }else resetSeek()
 },true)
-function keySeek(key){
-  if(!isFinite(film.duration))return
-  clearTimeout(holdTimeout)
-  // Stop even if a browser loses keyup. Repeated keydowns renew the limit.
-  if(!hold||hold.pointer||hold.key!==key){
-    resetSeek()
-    hold={key:key,start:Date.now()}
-    seekStep()
-    if(hold)repeatTimer=setInterval(seekStep,420)
-  }
-  holdTimeout=setTimeout(resetSeek,4000)
-}
-// Tizen can switch from mousemove to wheel during a single button hold.
-// Both sources share the same acceleration clock and never start a repeat timer.
-function pointerSeek(key,now){
-  if(!isFinite(film.duration)||now-lastKey<300||(hold&&!hold.pointer))return
-  if(!hold||hold.key!==key){
-    resetSeek()
-    hold={key:key,pointer:true,start:now,last:0}
-  }
-  clearTimeout(holdTimeout)
-  holdTimeout=setTimeout(resetSeek,300)
-  if(now-hold.last<420)return
-  hold.last=now
-  seekStep()
-}
-function seekStep(){
-  if(!hold||player.hidden||!isFinite(film.duration))return resetSeek()
-  var key=hold.key
-  var elapsed=Date.now()-hold.start
-  var seconds=elapsed>=3000?40:elapsed>=1200?20:10
-  el('speed').textContent=key===37?'← '+seconds+' с':seconds+' с →'
-  film.currentTime=Math.max(0,Math.min(film.duration,film.currentTime+(key===37?-seconds:seconds)))
+function seekBy(step,seconds){
+  if(player.hidden||!trackPanel.hidden||!isFinite(film.duration)||film.duration<=0)return
+  el('speed').textContent=step<0?'← '+seconds+' с':seconds+' с →'
+  film.currentTime=Math.max(0,Math.min(film.duration,film.currentTime+step*seconds))
   updateTime()
   reveal()
-  if(film.currentTime<=0||film.currentTime>=film.duration)resetSeek()
+  return film.currentTime>0&&film.currentTime<film.duration
+}
+function repeatSeek(){
+  if(!hold)return
+  hold.repeating=true
+  // A long second press is not a double tap.
+  if(hold.second){
+    seekBy(hold.step,10)
+    hold.second=false
+  }
+  var elapsed=Date.now()-hold.start
+  var seconds=elapsed>=3000?120:elapsed>=1800?60:elapsed>=900?30:10
+  if(seekBy(hold.step,seconds))repeatTimer=setTimeout(repeatSeek,320)
+}
+function beginSeek(key,step,channel){
+  if(hold&&hold.key===key){
+    // Auto-repeat only renews the lost-keyup timeout.
+    clearTimeout(holdTimeout)
+    holdTimeout=setTimeout(resetSeek,4000)
+    return
+  }
+  var second=channel&&pendingTap&&pendingTap.step===step&&Date.now()-pendingTap.time<=doubleTapMs
+  if(pendingTap&&!second)seekBy(pendingTap.step,10)
+  resetSeek()
+  hold={key:key,step:step,start:Date.now(),channel:channel,second:second}
+  if(!channel)seekBy(step,10)
+  repeatTimer=setTimeout(repeatSeek,holdMs)
+  holdTimeout=setTimeout(resetSeek,4000)
+}
+function finishChannel(){
+  var press=hold
+  resetSeek()
+  if(press.repeating)return
+  if(Date.now()-press.start>=holdMs)return seekBy(press.step,press.second?20:10)
+  if(press.second)return changeMovie(press.step)
+  // Wait for a second tap before changing the current film's saved position.
+  pendingTap={step:press.step,time:Date.now()}
+  tapTimer=setTimeout(function(){
+    pendingTap=null
+    seekBy(press.step,10)
+    tapTimer=setTimeout(resetSeek,1000)
+  },doubleTapMs)
 }
 function playbackChanged(){
   if(film.paused)savePosition()
@@ -434,7 +423,7 @@ function refresh(){
 el('up').onclick=function(){history.back()}
 el('refresh').onclick=refresh
 el('back').onclick=back
-var remote=/Smart[- ]?TV|Tizen|SamsungBrowser.*TV|Web0S|WebOS.TV|Android TV|HbbTV/i.test(navigator.userAgent)
+var remote=samsung||/Smart[- ]?TV|Tizen|SamsungBrowser.*TV|Web0S|WebOS.TV|Android TV|HbbTV/i.test(navigator.userAgent)
 var point=null, lastKey=0, lastMove=0, lastStep=0, direction=0
 if(remote){
   document.body.classList.add('remote')
@@ -444,7 +433,7 @@ function navigate(k){
   var step=k===37||k===38?-1:1
   if(!player.hidden){
     if(!trackPanel.hidden)return moveTrack(step)
-    if(k===37||k===39)return keySeek(k)
+    if(!remote&&(k===37||k===39))return beginSeek(k,step,false)
     if(fullscreen()===film)return
     resetSeek()
     if(remote){
@@ -508,6 +497,7 @@ function traceKey(e,k){
 }
 if(diagnostics)renderStats()
 window.addEventListener('keydown',function(e){
+  if(e.key==='Meta'||e.keyCode===91||e.keyCode===93)return
   var k=remoteKey(e)
   if(player.hidden&&folder&&([8,27,10009,461].indexOf(k)>=0||e.key==='BrowserBack'||e.key==='GoBack')){
     e.preventDefault()
@@ -538,19 +528,23 @@ window.addEventListener('keydown',function(e){
   var channel=channelStep(e,k)
   if(channel&&!e.altKey&&!e.ctrlKey){
     e.preventDefault()
-    resetSeek()
     lastKey=Date.now()
-    ignoreWheelUntil=lastKey+800
     document.body.classList.add('keys')
-    // Some remotes flag a new press as repeat, or omit keyup entirely.
-    var holding=channel===heldChannel&&lastKey-lastChannelEvent<(e.repeat?450:90)
-    lastChannelEvent=lastKey
-    heldChannel=channel
-    if(!holding)changeMovie(channel)
+    if(player.hidden){
+      var holding=k===heldChannel&&lastKey-lastChannelEvent<(e.repeat?450:90)
+      lastChannelEvent=lastKey
+      heldChannel=k
+      if(!holding)changeMovie(channel)
+    }else beginSeek(k,channel,true)
     return
   }
   if(!player.hidden){
-    if(k!==37&&k!==39)resetSeek()
+    if(remote&&(e.keyCode===412||e.keyCode===417||e.key==='MediaRewind'||e.key==='MediaFastForward')){
+      e.preventDefault()
+      beginSeek(k,k===37?-1:1,false)
+      return
+    }
+    if(remote||(k!==37&&k!==39))resetSeek()
     if([27,8,10009,461].indexOf(k)>=0||e.key==='BrowserBack'||e.key==='GoBack'){
       e.preventDefault()
       if(!e.repeat)back()
@@ -586,11 +580,11 @@ window.addEventListener('keydown',function(e){
 document.addEventListener('mousemove',function(e){
   var old=point, now=Date.now()
   point={x:e.clientX,y:e.clientY}
-  if(now-lastKey<300&&player.hidden)return
-  var locked=pointerLocked()
-  var dx=(!locked&&old&&point.x-old.x)||e.movementX||0
-  var dy=(!locked&&old&&point.y-old.y)||e.movementY||0
-  if(!dx&&!dy)return
+  var dx=(old&&point.x-old.x)||e.movementX||0
+  var dy=(old&&point.y-old.y)||e.movementY||0
+  if(!dx&&!dy&&old)return
+  cursorMoved()
+  if((!dx&&!dy)||(now-lastKey<300&&player.hidden))return
   document.body.classList.remove('keys')
   if(!remote){
     if(!player.hidden)reveal()
@@ -602,12 +596,7 @@ document.addEventListener('mousemove',function(e){
       stats.motion++
       renderStats()
     }
-    if(now-lastKey<300)return
-    if(trackPanel.hidden&&(step===37||step===39)){
-      direction=step
-      lastMove=now
-      return pointerSeek(step,now)
-    }
+    if(now-lastKey<300||hold||pendingTap)return
   }
   if(step!==direction||now-lastMove>120||now-lastStep>400){
     navigate(step)
@@ -631,33 +620,11 @@ window.addEventListener('wheel',function(e){
     stats.last='ΔX '+e.deltaX+' · ΔY '+e.deltaY
     renderStats()
   }
-  var now=Date.now(), key
-  if(now<ignoreWheelUntil){
-    e.preventDefault()
-    return
-  }
-  if(player.hidden)return
-  // Tizen stops mousemove a few pixels before the edge. Wheel deltas can
-  // be identical on both sides. A locked pointer has no absolute position.
-  var x=point?point.x:e.clientX
-  var edge=window.innerWidth*0.03
-  if(!pointerLocked()&&x<=edge)key=37
-  else if(!pointerLocked()&&x>=window.innerWidth-edge)key=39
-  else if(e.deltaX)key=e.deltaX>0?39:37
-  else if(hold&&hold.pointer)key=hold.key
-  else if((direction===37||direction===39)&&now-lastMove<800)key=direction
-  else if(e.deltaY)key=e.deltaY>0?39:37
-  if(!key)return
-  e.preventDefault()
-  // Samsung can emit wheel just before the corresponding CH keydown.
-  // Defer one sample without postponing it on every repeat.
-  if(!pendingWheel)pendingWheel=setTimeout(function(){
-    pendingWheel=null
-    if(!player.hidden&&Date.now()>=ignoreWheelUntil)pointerSeek(key,now)
-  },80)
+  // Samsung emits wheel events alongside CH presses, sometimes before keydown.
+  if(!player.hidden)e.preventDefault()
 },{capture:true,passive:false})
 function activate(){
-  if(hold)resetSeek()
+  if(hold||pendingTap)resetSeek()
   if(fullscreen()===film)return toggle()
   var active=document.activeElement
   if(active.tagName==='BUTTON')active.click()
