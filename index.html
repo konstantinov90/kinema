@@ -179,12 +179,11 @@ function updateTime(){
   el('progress').value=duration?film.currentTime/duration:0
   el('time').textContent=clock(film.currentTime)+' / '+clock(duration)
 }
-var hold=null, holdTimeout, repeatTimer, pendingTap=null, tapTimer
-var doubleTapMs=350, holdMs=450
+var hold=null, holdTimeout, pendingTap=null, tapTimer
+var doubleTapMs=350, holdMs=450, seekInterval=320, repeatGap=380
 function resetSeek(){
   clearTimeout(tapTimer)
   clearTimeout(holdTimeout)
-  clearTimeout(repeatTimer)
   hold=pendingTap=null
   el('speed').textContent='CH− / CH+ · ±10 с · дважды — смена фильма'
 }
@@ -192,6 +191,7 @@ window.addEventListener('blur',resetSeek)
 window.addEventListener('pagehide',resetSeek)
 document.addEventListener('visibilitychange',resetSeek)
 function remoteKey(e){
+  if(e.keyCode===427||e.keyCode===428)return e.keyCode
   if(!player.hidden){
     if(e.keyCode===412||e.key==='MediaRewind')return 37
     if(e.keyCode===417||e.key==='MediaFastForward')return 39
@@ -211,38 +211,53 @@ window.addEventListener('keyup',function(e){
 },true)
 function seekBy(step,seconds){
   if(player.hidden||!trackPanel.hidden||!isFinite(film.duration)||film.duration<=0)return
-  el('speed').textContent=step<0?'← '+seconds+' с':seconds+' с →'
+  var label=seconds===300?'5 мин':seconds+' с'
+  el('speed').textContent=step<0?'← '+label:label+' →'
   film.currentTime=Math.max(0,Math.min(film.duration,film.currentTime+step*seconds))
   updateTime()
   reveal()
   return film.currentTime>0&&film.currentTime<film.duration
 }
-function repeatSeek(){
-  if(!hold)return
-  hold.repeating=true
-  // A long second press is not a double tap.
-  if(hold.second){
-    seekBy(hold.step,10)
-    hold.second=false
-  }
-  var elapsed=Date.now()-hold.start
-  var seconds=elapsed>=3000?120:elapsed>=1800?60:elapsed>=900?30:10
-  if(seekBy(hold.step,seconds))repeatTimer=setTimeout(repeatSeek,320)
+function expireSeek(){
+  // Missing keyup must never keep a fast seek running.
+  var press=hold
+  resetSeek()
+  if(press&&press.channel&&!press.repeating)seekBy(press.step,press.second?20:10)
 }
-function beginSeek(key,step,channel){
-  if(hold&&hold.key===key){
-    // Auto-repeat only renews the lost-keyup timeout.
-    clearTimeout(holdTimeout)
-    holdTimeout=setTimeout(resetSeek,4000)
-    return
+function beginSeek(key,step,channel,repeat){
+  var now=Date.now()
+  if(hold&&hold.key===key&&hold.channel===channel){
+    // Some remotes omit the repeat flag. Once seen, trust it for this hold.
+    var gap=now-hold.last
+    if((hold.flagged&&!repeat)||gap>(hold.multiple?repeatGap:750)){
+      expireSeek()
+    }else{
+      hold.flagged=hold.flagged||repeat
+      hold.multiple=true
+      hold.last=now
+      clearTimeout(holdTimeout)
+      holdTimeout=setTimeout(expireSeek,repeatGap)
+      var elapsed=now-hold.start
+      if(elapsed<holdMs||now-hold.lastStep<seekInterval)return
+      hold.lastStep=now
+      hold.repeating=true
+      var seconds=elapsed>=5000?300:elapsed>=3000?120:elapsed>=1800?60:elapsed>=900?30:10
+      if(hold.second){
+        seconds+=10
+        hold.second=false
+      }
+      seekBy(step,seconds)
+      return
+    }
   }
-  var second=channel&&pendingTap&&pendingTap.step===step&&Date.now()-pendingTap.time<=doubleTapMs
+  // Discard late auto-repeats after release, blur or a direction change.
+  if(repeat)return
+  var second=channel&&pendingTap&&pendingTap.step===step&&now-pendingTap.time<=doubleTapMs
   if(pendingTap&&!second)seekBy(pendingTap.step,10)
   resetSeek()
-  hold={key:key,step:step,start:Date.now(),channel:channel,second:second}
+  hold={key:key,step:step,start:now,last:now,lastStep:now,channel:channel,second:second}
   if(!channel)seekBy(step,10)
-  repeatTimer=setTimeout(repeatSeek,holdMs)
-  holdTimeout=setTimeout(resetSeek,4000)
+  holdTimeout=setTimeout(expireSeek,750)
 }
 function finishChannel(){
   var press=hold
@@ -429,11 +444,11 @@ if(remote){
   document.body.classList.add('remote')
   el('hint').hidden=false
 }
-function navigate(k){
+function navigate(k,repeat){
   var step=k===37||k===38?-1:1
   if(!player.hidden){
     if(!trackPanel.hidden)return moveTrack(step)
-    if(!remote&&(k===37||k===39))return beginSeek(k,step,false)
+    if(!remote&&(k===37||k===39))return beginSeek(k,step,false,repeat)
     if(fullscreen()===film)return
     resetSeek()
     if(remote){
@@ -535,13 +550,13 @@ window.addEventListener('keydown',function(e){
       lastChannelEvent=lastKey
       heldChannel=k
       if(!holding)changeMovie(channel)
-    }else beginSeek(k,channel,true)
+    }else beginSeek(k,channel,true,e.repeat)
     return
   }
   if(!player.hidden){
     if(remote&&(e.keyCode===412||e.keyCode===417||e.key==='MediaRewind'||e.key==='MediaFastForward')){
       e.preventDefault()
-      beginSeek(k,k===37?-1:1,false)
+      beginSeek(k,k===37?-1:1,false,e.repeat)
       return
     }
     if(remote||(k!==37&&k!==39))resetSeek()
@@ -573,7 +588,7 @@ window.addEventListener('keydown',function(e){
   e.preventDefault()
   lastKey=Date.now()
   document.body.classList.add('keys')
-  navigate(k)
+  navigate(k,e.repeat)
 },true)
 
 // Some TV browsers send a burst of mouse events instead of a D-pad key.
