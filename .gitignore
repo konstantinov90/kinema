@@ -13,3 +13,9 @@
 !/check.mjs
 !/check-mkv.mjs
 !/check-tracks.mjs
+!/.config.example
+!/config.mjs
+!/check-config.mjs
+!/Start.bat
+!/Autostart.ps1
+!/.gitattributes

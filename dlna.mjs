@@ -1,6 +1,7 @@
 import dgram from 'node:dgram'
 import {createHash} from 'node:crypto'
-import path from 'node:path'
+import {posix as path} from 'node:path'
+import os from 'node:os'
 
 
 const uuid='uuid:c7f811b0-4ba7-4e31-b17c-ad0175306173'
@@ -26,7 +27,7 @@ export function discover(host,base,local) {
     const lines=peer ? ['HTTP/1.1 200 OK','EXT:','ST: '+target] :
       ['NOTIFY * HTTP/1.1','HOST: '+group+':1900','NT: '+target,'NTS: ssdp:alive']
     lines.push('CACHE-CONTROL: max-age=900','LOCATION: '+base+'/upnp/device.xml',
-      'SERVER: Darwin/1.0 UPnP/1.0 HomeCinema/1.0','USN: '+uuid+(target===uuid?'':'::'+target),'','')
+      `SERVER: ${os.type()}/${os.release()} UPnP/1.0 HomeCinema/1.0`,'USN: '+uuid+(target===uuid?'':'::'+target),'','')
     socket.send(lines.join('\r\n'),peer?.port||1900,peer?.address||group)
   }
   socket.on('message',(buf,peer)=>{

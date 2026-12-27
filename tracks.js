@@ -92,7 +92,7 @@ function requestTrack(action,generation,done,subToken){
   function fail(message){
     if(stale())return
     el('preparing').textContent=''
-    el('error').textContent=message||'Не удалось подготовить файл. Проверьте FFmpeg и ffprobe на Mac.'
+    el('error').textContent=message||'Не удалось подготовить файл. Проверьте FFmpeg и ffprobe на сервере.'
     reveal()
   }
   request.onerror=function(){fail('Потеряно соединение с сервером.')}

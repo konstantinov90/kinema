@@ -1,10 +1,12 @@
 import {writeFile,unlink} from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import dgram from 'node:dgram'
+import path from 'node:path'
+import {loadConfig} from './config.mjs'
 const host=process.argv[2]
 const base='http://'+host+':7777'
 const name='Проверка & '+Date.now()+'.mp4'
-const file=new URL('./movies/'+name,import.meta.url)
+const file=path.join((await loadConfig()).root,name)
 await writeFile(file,'0123456789',{flag:'wx'})
 try {
   assert.match(await (await fetch(base)).text(),/Домашнее кино/)

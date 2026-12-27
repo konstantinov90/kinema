@@ -1,15 +1,15 @@
-// Run beside the server on this Mac. The temporary MKV is visible during the test.
+// Run beside the server on this computer. The temporary MKV is visible during the test.
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {mkdtemp, writeFile, rm} from 'node:fs/promises'
 import path from 'node:path'
-import {fileURLToPath} from 'node:url'
+import {loadConfig} from './config.mjs'
 import {setTimeout as wait} from 'node:timers/promises'
 
 const run=promisify(execFile)
 const base='http://127.0.0.1:7777'
-const dir=await mkdtemp(fileURLToPath(new URL('./movies/Test-MKV-',import.meta.url)))
+const dir=await mkdtemp(path.join((await loadConfig()).root,'Test-MKV-'))
 const name='Проверка.mkv'
 try{
   const sub=path.join(dir,'sample.srt')

@@ -1,0 +1,4 @@
+# UTF-8. Example: MOVIES_DIR=D:\Media\Movies
+MOVIES_DIR=movies
+# auto, Wi-Fi, Ethernet, en0 or --local
+INTERFACE=auto

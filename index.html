@@ -387,7 +387,7 @@ function renderFolder(target){
   el('up').hidden=!folder
   el('info').textContent=(folder?folder.split('/').join(' › ')+' · ':'')+
     (items.length||folders.length?'Папок · '+folders.length+'   Файлов · '+items.length:
-      folder?'Папка пуста':'Добавьте фильмы в папку movies на Mac и нажмите «Обновить».')
+      folder?'Папка пуста':'Добавьте фильмы в папку из .config и нажмите «Обновить».')
   folders.forEach(function(name){
     var b=document.createElement('button')
     b.textContent=leaf(name)

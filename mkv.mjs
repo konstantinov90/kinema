@@ -227,7 +227,7 @@ export async function serveMkv(req,res,item,file,action,stream){
   if(!jobs.has(id)&&!subtitle){
     const disk=await statfs(cache)
     if(disk.bavail*disk.bsize<size+1024**3)
-      return json(res,507,{error:'Недостаточно места для подготовки MP4 на Mac.'})
+      return json(res,507,{error:'Недостаточно места для подготовки MP4 на сервере.'})
   }
   let job=jobs.get(id)
   if(!job){

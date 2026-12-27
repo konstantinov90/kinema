@@ -2,12 +2,13 @@ import { serveMkv, acknowledge, webmAudio } from './mkv.mjs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { loadConfig, catalogName, selectNetwork } from './config.mjs'
 import { stat, open, readFile, readdir, realpath } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { discover, upnp } from './dlna.mjs'
 
-const root = fileURLToPath(new URL('./movies', import.meta.url))
+const {root,interfaceName}=await loadConfig()
+console.log('Папка фильмов — '+root)
 const page = await readFile(new URL('./index.html', import.meta.url))
 const playerScript = await readFile(new URL('./mkv-player.js', import.meta.url))
 const trackScript = await readFile(new URL('./tracks.js', import.meta.url))
@@ -26,7 +27,7 @@ async function catalog(mediaId) {
     for (const entry of await readdir(dir,{withFileTypes:true})) {
       if (entry.name.startsWith('.')) continue
       const file=path.join(dir,entry.name)
-      const name=path.relative(root,file)
+      const name=catalogName(root,file)
       if (entry.isDirectory()) {
         folders.push(name)
         await visit(file)
@@ -100,14 +101,11 @@ async function stream(req,res,item,file) {
   }
 }
 
-const nic = os.networkInterfaces()[process.argv[2] || 'en0']?.find(n =>
-  n.family==='IPv4' && /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(n.address))
 function subnet(nic) {
   const mask = nic.netmask.split('.')
   const parts = nic.address.split('.')
   return ip => ip.split('.').every((v,i)=>(v & mask[i])===(parts[i] & mask[i]))
 }
-if (await realpath(root) !== path.normalize(root).replace(/\/$/,'')) throw Error('movies должна быть обычной папкой')
 async function serve(req,res,base) {
   res.setHeader('Cache-Control','no-store')
   try {
@@ -152,10 +150,13 @@ function listen(host, local, aliases = []) {
       return res.writeHead(403).end()
     return serve(req,res,base)
   })
-  server.on('error',err=>console.error(base,err.message))
+  server.on('error',err=>{
+    console.error(base,err.message)
+    if(host==='127.0.0.1')process.exit(1)
+  })
   server.listen(port,host,()=>{
     if (aliases.includes('localhost')) {
-      console.log('На Mac — http://localhost:'+port)
+      console.log('На компьютере — http://localhost:'+port)
     } else {
       console.log('Для ТВ — '+base)
       discover(host,base,local)
@@ -164,5 +165,18 @@ function listen(host, local, aliases = []) {
 }
 
 listen('127.0.0.1',ip=>ip==='127.0.0.1',['localhost'])
-if (nic) listen(nic.address,subnet(nic))
-else console.log('Доступ только на Mac. Для ТВ укажите сетевой интерфейс, например node server.mjs en1')
+const requested=process.argv[2]||interfaceName
+if(requested!=='--local'){
+  // At Windows boot DHCP can finish after the scheduled task has started.
+  function connectLAN(first){
+    const nic=selectNetwork(os.networkInterfaces(),requested)
+    if(nic){
+      console.log('Сетевой интерфейс — '+nic.name)
+      listen(nic.address,subnet(nic))
+      return
+    }
+    if(first)console.log('Жду частный IPv4-адрес ('+requested+'). Проверьте INTERFACE в .config.')
+    setTimeout(connectLAN,5000).unref()
+  }
+  connectLAN(true)
+}
