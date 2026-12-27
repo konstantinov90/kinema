@@ -1,0 +1,676 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Домашнее кино</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#10141e radial-gradient(ellipse at top right,#213948,transparent 65%) fixed;color:#f7f5ef;font:24px/1.5 system-ui,sans-serif;padding:6vh 7vw}
+header{display:flex;align-items:center;justify-content:space-between}
+h1{font-size:4vw;letter-spacing:-.04em;margin:0}
+button{color:inherit;background:#242f40;border:2px solid transparent;border-radius:12px;padding:.65em 1em;font:inherit;cursor:pointer}
+button:focus,body:not(.keys):not(.remote) button:hover{outline:none;background:#a4f6da;color:#102332}
+button:focus{outline:3px solid white;outline-offset:3px}
+.remote,.remote *{cursor:none}
+/* Some TV browsers ignore cursor:none but render a custom cursor. */
+.remote #player,.remote #player *{cursor:url("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7") 0 0,none!important}
+header button{font-size:.85em;margin-left:.7em}
+header h1{margin-right:auto}
+#english[aria-pressed=true]:not(:focus){color:#a4f6da;border-color:currentColor}
+@media(max-width:850px){header{flex-wrap:wrap}header h1{width:100%;margin-bottom:.5em}header button{font-size:clamp(14px,3.8vw,20px);margin:0;padding:.6em}}
+#hint{font-size:.85em;color:#a4f6da}
+#folders button,#list button{font-size:48px;line-height:1.2;padding:20px 24px;display:block;width:100%;margin:12px 0;text-align:left;overflow-wrap:anywhere}
+#folders button:not(:focus):not(:hover){background:#203e49;color:#b5f5e1}
+#folders button:before{content:"";display:inline-block;width:1em;height:.7em;border-radius:.09em;background:currentColor;margin-right:.45em;box-shadow:-.2em -.27em 0 -.19em currentColor}
+#info{overflow-wrap:anywhere;margin:.6em 0}
+#up{font-size:.85em;margin-bottom:.5em}
+small{font-size:20px;line-height:2.88;float:right;opacity:.75;margin-left:1em}
+.resume:empty{display:none}
+.resume{display:block;font-size:22px;margin-top:8px;opacity:.85}
+p{color:#c3d2e0}
+#player{position:fixed;top:0;left:0;width:100%;height:100%;background:#000}
+video{width:100%;height:100%;object-fit:contain}
+#audioTitle{position:absolute;top:31%;left:10%;width:80%;color:#a4f6da;text-align:center;font-size:3vw;pointer-events:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#toolbar,#status{position:absolute;left:0;width:100%;padding:2vw 4vw;background:linear-gradient(#000d,transparent);display:flex;align-items:center}
+#toolbar{top:0}
+#title{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0 2vw}
+#status{bottom:0;background:linear-gradient(transparent,#000e);display:block;text-align:center}
+body:not(.remote) #status{display:none}
+#toggle{margin:0 1em}
+progress{width:100%;accent-color:#a4f6da}
+#player.quiet #toolbar,#player.quiet #status{opacity:0;pointer-events:none}
+#error{position:absolute;top:35%;left:10%;width:80%;text-align:center}
+@media(max-width:700px){#toolbar button{font-size:16px}}
+#tracks{margin-right:1em}
+#preparing:not(:empty){position:absolute;top:45%;left:50%;transform:translateX(-50%);border-radius:1em;padding:.6em 1em;background:#10141eee}
+#trackPanel{position:absolute;right:3vw;top:5vh;max-height:90vh;width:94vw;max-width:640px;padding:1em;overflow:auto;background:#10141ef7;border-radius:20px;box-shadow:0 0 0 2px #405264}
+#trackPanel button{display:block;width:100%;margin:.45em 0;text-align:left;padding:.45em .7em;overflow-wrap:anywhere}
+#trackPanel h3{margin:.65em 0 .25em;font-size:1em;color:#a4f6da}
+video::cue{background-color:rgba(0,0,0,.7);color:white}
+</style>
+<main id="library">
+<header><h1>Домашнее кино</h1>
+<button id="english" aria-pressed="false" aria-label="Всегда включать английскую озвучку и субтитры при наличии" title="Всегда включать английскую озвучку и субтитры при наличии">Английский · выкл</button>
+<button id="refresh">Обновить</button></header>
+<p id="hint" hidden>Стрелки — выбор · OK — открыть · CH+ / CH− — следующий / предыдущий фильм</p>
+<div id="diagnostics" aria-live="polite"></div>
+<p id="info">Загрузка…</p>
+<button id="up" hidden>← На уровень выше</button>
+<div id="folders"></div>
+<div id="list"></div></main>
+<section id="player" hidden>
+<video id="film" controls autoplay playsinline></video>
+<div id="audioTitle"></div>
+<div id="toolbar"><button id="back">← К фильмам</button><span id="title"></span><button id="tracks" hidden>Звук и субтитры</button><button id="full">На весь экран</button></div>
+<div id="preparing" role="status"></div><p id="error"></p>
+<div id="status"><progress id="progress" max="1" value="0"></progress>
+<span id="time"></span><button id="toggle">Пауза</button><span id="speed">← 10 с · 10 с →</span></div>
+<aside id="trackPanel" hidden aria-label="Звук и субтитры"><button id="closeTracks">← К фильму</button><div id="trackChoices"></div></aside></section>
+<script src="/mkv-player.js"></script>
+<script src="/tracks.js"></script>
+<script>
+var previous, film=el('film')
+var player=el('player'), hideTimer
+var currentMovie=null, resumePending=false, savedSecond=-1
+function positionKey(item){return 'cinema.position.'+item.id}
+function readPosition(item){
+  try{
+    var value=Number(localStorage.getItem(positionKey(item)))
+    return isFinite(value)&&value>0?value:0
+  }catch(err){return 0}
+}
+function markPosition(button){
+  var at=readPosition(button.movie)
+  button.querySelector('.resume').textContent=at?'Продолжить с '+clock(at):''
+}
+function savePosition(){
+  if(!currentMovie||resumePending||!film.readyState||film.error)return
+  var at=film.ended?0:Math.floor(film.currentTime)
+  if(at===savedSecond)return
+  try{
+    if(at>0)localStorage.setItem(positionKey(currentMovie),String(at))
+    else localStorage.removeItem(positionKey(currentMovie))
+    savedSecond=at
+  }catch(err){}
+}
+film.onloadedmetadata=function(){
+  if(!currentMovie||!resumePending)return
+  var at=resumeAt===null?readPosition(currentMovie):resumeAt
+  resumeAt=null
+  if(at>0&&at<film.duration)film.currentTime=at
+  resumePending=false
+}
+film.onended=film.onseeked=savePosition
+window.addEventListener('pagehide',savePosition)
+document.addEventListener('visibilitychange',function(){
+  if(document.hidden)savePosition()
+})
+function hideControls(){
+  if(!trackPanel.hidden||player.hidden||film.paused||film.ended)return
+  // OK must never activate an invisible Back or Fullscreen button.
+  if(el('toolbar').contains(document.activeElement)){
+    if(remote)el('toggle').focus()
+    else document.activeElement.blur()
+  }
+  player.classList.add('quiet')
+}
+function reveal(){
+  clearTimeout(hideTimer)
+  player.classList.remove('quiet')
+  if(trackPanel.hidden&&!player.hidden&&!film.paused&&!film.ended)
+    hideTimer=setTimeout(hideControls,1500)
+}
+function fullscreen(){
+  return document.fullscreenElement||document.webkitFullscreenElement
+}
+var samsung=/Tizen|SamsungBrowser.*TV/i.test(navigator.userAgent)
+var nativeVideo=(samsung&&!player.requestPointerLock)||/[?&]native=1(?:&|$)/.test(location.search)
+var lockTarget=null
+function pointerLocked(){
+  return document.pointerLockElement===player||document.pointerLockElement===film
+}
+function releasePointer(){
+  lockTarget=null
+  if(pointerLocked())document.exitPointerLock()
+}
+function lockFailed(){
+  if(!lockTarget)return
+  lockTarget=null
+  nativeVideo=true
+}
+document.addEventListener('pointerlockerror',lockFailed)
+document.addEventListener('pointerlockchange',function(){
+  point=null
+  if(pointerLocked()&&document.pointerLockElement!==lockTarget)releasePointer()
+})
+window.addEventListener('pagehide',releasePointer)
+function changeScreen(enter){
+  if(!enter)releasePointer()
+  if(!!fullscreen()===enter)return
+  var videoOnly=currentMovie&&!currentMovie.audio&&currentMovie.ext!=='mkv'&&nativeVideo&&(film.requestFullscreen||film.webkitRequestFullscreen)
+  var target=enter?(videoOnly?film:player):document
+  var method=enter?(target.requestFullscreen||target.webkitRequestFullscreen):(document.exitFullscreen||document.webkitExitFullscreen)
+  if(!method)return
+  // Fullscreen consumes the user gesture, so request pointer lock first.
+  if(enter&&samsung&&target.requestPointerLock){
+    lockTarget=target
+    try{
+      var lock=target.requestPointerLock()
+      if(lock&&lock.catch)lock.catch(lockFailed)
+    }catch(err){lockFailed()}
+  }
+  function failed(){
+    releasePointer()
+    reveal()
+  }
+  try{
+    var result=method.call(target)
+    if(result&&result.catch)result.catch(failed)
+  }catch(err){failed()}
+}
+function screenChanged(){
+  resetSeek()
+  if(fullscreen()!==lockTarget)releasePointer()
+  if(player.hidden){
+    if(fullscreen())changeScreen(false)
+    if(previous)previous.focus()
+  }else if(remote){
+    if(fullscreen()===film)film.focus()
+    else el('toggle').focus()
+  }
+  el('full').textContent=fullscreen()?'Свернуть':'На весь экран'
+  if(!player.hidden)reveal()
+}
+document.addEventListener('fullscreenchange',screenChanged)
+document.addEventListener('webkitfullscreenchange',screenChanged)
+function start(){
+  var attempt=film.play()
+  if(attempt&&attempt.catch)attempt.catch(reveal)
+}
+function toggle(){
+  if(film.paused)start()
+  else film.pause()
+}
+function clock(t){
+  var seconds=Math.floor(t||0)
+  return Math.floor(seconds/60)+':'+('0'+seconds%60).slice(-2)
+}
+function updateTime(){
+  var duration=isFinite(film.duration)?film.duration:0
+  el('progress').value=duration?film.currentTime/duration:0
+  el('time').textContent=clock(film.currentTime)+' / '+clock(duration)
+}
+var hold=null, holdTimeout, repeatTimer, pendingWheel, ignoreWheelUntil=0
+function resetSeek(){
+  clearTimeout(pendingWheel)
+  pendingWheel=null
+  clearTimeout(holdTimeout)
+  clearInterval(repeatTimer)
+  hold=null
+  el('speed').textContent='← 10 с · 10 с →'
+}
+window.addEventListener('blur',resetSeek)
+document.addEventListener('visibilitychange',resetSeek)
+function remoteKey(e){
+  if(!player.hidden){
+    if(e.keyCode===412||e.key==='MediaRewind')return 37
+    if(e.keyCode===417||e.key==='MediaFastForward')return 39
+  }
+  var keys={ArrowLeft:37,ArrowUp:38,ArrowRight:39,ArrowDown:40,Left:37,Up:38,Right:39,Down:40,Enter:13}
+  return keys[e.key]||keys[e.code]||e.keyCode||e.which
+}
+window.addEventListener('keyup',function(e){
+  var k=remoteKey(e)
+  if(player.hidden&&folder&&([8,27,10009,461].indexOf(k)>=0||e.key==='BrowserBack'||e.key==='GoBack')){
+    e.preventDefault()
+    if(!e.repeat)history.back()
+    return
+  }
+  traceKey(e,k)
+  var channel=channelStep(e,k)
+  if(channel){
+    if(channel===heldChannel)heldChannel=0
+    ignoreWheelUntil=Date.now()+350
+  }
+  if(hold&&k===hold.key)resetSeek()
+},true)
+function keySeek(key){
+  if(!isFinite(film.duration))return
+  clearTimeout(holdTimeout)
+  // Stop even if a browser loses keyup. Repeated keydowns renew the limit.
+  if(!hold||hold.pointer||hold.key!==key){
+    resetSeek()
+    hold={key:key,start:Date.now()}
+    seekStep()
+    if(hold)repeatTimer=setInterval(seekStep,420)
+  }
+  holdTimeout=setTimeout(resetSeek,4000)
+}
+// Tizen can switch from mousemove to wheel during a single button hold.
+// Both sources share the same acceleration clock and never start a repeat timer.
+function pointerSeek(key,now){
+  if(!isFinite(film.duration)||now-lastKey<300||(hold&&!hold.pointer))return
+  if(!hold||hold.key!==key){
+    resetSeek()
+    hold={key:key,pointer:true,start:now,last:0}
+  }
+  clearTimeout(holdTimeout)
+  holdTimeout=setTimeout(resetSeek,300)
+  if(now-hold.last<420)return
+  hold.last=now
+  seekStep()
+}
+function seekStep(){
+  if(!hold||player.hidden||!isFinite(film.duration))return resetSeek()
+  var key=hold.key
+  var elapsed=Date.now()-hold.start
+  var seconds=elapsed>=3000?40:elapsed>=1200?20:10
+  el('speed').textContent=key===37?'← '+seconds+' с':seconds+' с →'
+  film.currentTime=Math.max(0,Math.min(film.duration,film.currentTime+(key===37?-seconds:seconds)))
+  updateTime()
+  reveal()
+  if(film.currentTime<=0||film.currentTime>=film.duration)resetSeek()
+}
+function playbackChanged(){
+  if(film.paused)savePosition()
+  el('toggle').textContent=film.paused?'Смотреть':'Пауза'
+  reveal()
+}
+film.onplay=film.onpause=playbackChanged
+film.ondurationchange=updateTime
+film.ontimeupdate=function(){
+  updateTime()
+  if(Math.abs(film.currentTime-savedSecond)>=2)savePosition()
+}
+el('toggle').onclick=toggle
+el('full').onclick=function(){
+  changeScreen(!fullscreen())
+  ;(remote?el('toggle'):film).focus()
+  reveal()
+}
+player.addEventListener('focusin',function(){
+  if(!remote)reveal()
+})
+function prepareAudio(item){
+  film.removeAttribute('src')
+  film.load()
+  el('preparing').textContent='Подготовка аудио…'
+  requestTrack('prepare/'+item.audio.index+'.mp4',mediaGeneration,function(result){
+    film.src=result.url
+    start()
+  })
+}
+function playMovie(item,button,fromClick){
+  if(currentMovie&&currentMovie.id!==item.id){
+    resetSeek()
+    savePosition()
+    markPosition(previous)
+  }
+  clearTracks()
+  previous=button
+  currentMovie=item
+  resumePending=true
+  savedSecond=-1
+  el('library').hidden=true
+  el('player').hidden=false
+  el('title').textContent=item.name
+  el('audioTitle').textContent=item.audio?'♫  '+leaf(item.name).slice(0,-5):''
+  el('error').textContent=''
+  var mkv=item.ext==='mkv'
+  if((mkv||item.audio)&&fullscreen()===film)changeScreen(false)
+  film.autoplay=true
+  film.controls=!remote
+  if(mkv)loadMkv()
+  else if(item.audio&&!film.canPlayType('audio/webm; codecs="'+item.audio.codec+'"'))prepareAudio(item)
+  else film.src=item.url
+  ;(remote&&fullscreen()!==film?el('toggle'):film).focus()
+  playbackChanged()
+  updateTime()
+  if(!mkv&&film.hasAttribute('src'))start()
+  if(fromClick)changeScreen(true)
+}
+film.onerror=function(){
+  if(currentMovie&&currentMovie.audio&&film.getAttribute('src')===currentMovie.url){
+    resumePending=true
+    return prepareAudio(currentMovie)
+  }
+  if(film.hasAttribute('src'))el('error').textContent='Не удалось открыть фильм. Проверьте соединение или попробуйте медиаплеер ТВ через DLNA.'
+}
+function back(){
+  if(!el('player').hidden)history.back()
+}
+function showLibrary(){
+  resetSeek()
+  savePosition()
+  currentMovie=null
+  clearTracks()
+  if(previous)markPosition(previous)
+  clearTimeout(hideTimer)
+  changeScreen(false)
+  film.pause()
+  film.removeAttribute('src')
+  film.load()
+  el('player').hidden=true
+  el('library').hidden=false
+  if(previous)previous.focus()
+}
+var catalog=null, folder=''
+function parentOf(name){return name.slice(0,Math.max(0,name.lastIndexOf('/')))}
+function leaf(name){return name.slice(name.lastIndexOf('/')+1)}
+function migratePreferences(item){
+  try{
+    ;['position','audio','subtitle'].forEach(function(key){
+      var prefix='cinema.'+key+'.', old=prefix+item.legacyId
+      if(localStorage.getItem(old)===null&&item.legacyRootId)old=prefix+item.legacyRootId
+      var value=localStorage.getItem(old)
+      if(value===null||item.legacyId===item.id)return
+      if(localStorage.getItem(prefix+item.id)===null)localStorage.setItem(prefix+item.id,value)
+      localStorage.removeItem(old)
+    })
+  }catch(err){}
+}
+function restoreView(){
+  if(!catalog)return
+  var state=history.state||{}, target=state.folder||''
+  if(target&&catalog.folders.indexOf(target)<0)target=''
+  if(!player.hidden)showLibrary()
+  if(folder!==target)renderFolder(target)
+  var button=state.movieId&&el('movie-'+state.movieId)
+  if(button)playMovie(button.movie,button)
+}
+window.addEventListener('popstate',restoreView)
+function renderFolder(target){
+  var old=folder, focus=null
+  folder=target
+  el('folders').textContent=''
+  el('list').textContent=''
+  var items=catalog.movies.filter(function(item){return parentOf(item.name)===folder})
+  var folders=catalog.folders.filter(function(name){return parentOf(name)===folder})
+  el('up').hidden=!folder
+  el('info').textContent=(folder?folder.split('/').join(' › ')+' · ':'')+
+    (items.length||folders.length?'Папок · '+folders.length+'   Файлов · '+items.length:
+      folder?'Папка пуста':'Добавьте фильмы в папку movies на Mac и нажмите «Обновить».')
+  folders.forEach(function(name){
+    var b=document.createElement('button')
+    b.textContent=leaf(name)
+    if(name===old)focus=b
+    b.onclick=function(){
+      history.pushState({folder:name},'')
+      renderFolder(name)
+    }
+    el('folders').appendChild(b)
+  })
+  items.forEach(function(item){
+    var b=document.createElement('button'), tag=document.createElement('small')
+    tag.textContent=item.audio?'АУДИО · WEBM':item.ext.toUpperCase()
+    b.appendChild(tag)
+    b.appendChild(document.createTextNode((item.audio?'♫  ':'▶  ')+leaf(item.name).slice(0,-item.ext.length-1)))
+    b.id='movie-'+item.id
+    b.movie=item
+    var progress=document.createElement('span')
+    progress.className='resume'
+    b.appendChild(progress)
+    markPosition(b)
+    b.onclick=function(){
+      history.pushState({folder:folder,movieId:item.id},'')
+      playMovie(item,b,true)
+    }
+    el('list').appendChild(b)
+  })
+  ;(focus||el('folders').firstChild||el('list').firstChild||(folder?el('up'):el('refresh'))).focus()
+}
+function refresh(){
+  var request=new XMLHttpRequest()
+  request.open('GET','/catalog')
+  request.onerror=function(){el('info').textContent='Сервер недоступен. Проверьте сеть и обновите список.'}
+  request.onload=function(){
+    if(request.status!==200)return request.onerror()
+    catalog=JSON.parse(request.responseText)
+    catalog.movies.forEach(migratePreferences)
+    var target=(history.state||{}).folder||''
+    renderFolder(catalog.folders.indexOf(target)<0?'':target)
+    if(history.state&&history.state.movieId)restoreView()
+  }
+  request.send()
+}
+el('up').onclick=function(){history.back()}
+el('refresh').onclick=refresh
+el('back').onclick=back
+var remote=/Smart[- ]?TV|Tizen|SamsungBrowser.*TV|Web0S|WebOS.TV|Android TV|HbbTV/i.test(navigator.userAgent)
+var point=null, lastKey=0, lastMove=0, lastStep=0, direction=0
+if(remote){
+  document.body.classList.add('remote')
+  el('hint').hidden=false
+}
+function navigate(k){
+  var step=k===37||k===38?-1:1
+  if(!player.hidden){
+    if(!trackPanel.hidden)return moveTrack(step)
+    if(k===37||k===39)return keySeek(k)
+    if(fullscreen()===film)return
+    resetSeek()
+    if(remote){
+      var controls=[el('back'),el('full'),el('toggle')]
+      if(tracks)controls.splice(2,0,el('tracks'))
+      var index=controls.indexOf(document.activeElement)
+      controls[(index+step+controls.length)%controls.length].focus()
+    }else (k===38?el('back'):film).focus()
+    reveal()
+    return
+  }
+  var buttons=Array.prototype.filter.call(document.querySelectorAll('main button'),function(b){return b.offsetWidth&&!b.disabled})
+  var i=Array.prototype.indexOf.call(buttons,document.activeElement)
+  var next=i<0?0:Math.max(0,Math.min(buttons.length-1,i+step))
+  buttons[next].focus()
+}
+function changeMovie(step){
+  var movies=el('list').children
+  if(!movies.length)return
+  var selected=player.hidden?document.activeElement:previous
+  var index=Array.prototype.indexOf.call(movies,selected)
+  if(index<0)index=step>0?-1:0
+  var next=(index+step+movies.length)%movies.length
+  var button=movies[next]
+  if(player.hidden)return button.focus()
+  if(button===previous)return
+  if(diagnostics){
+    stats.channels.push((step>0?'CH+':'CH−')+' → '+(next+1)+'/'+movies.length)
+    stats.channels=stats.channels.slice(-5)
+    renderStats()
+  }
+  // Keep Back one step away from the library even after several switches.
+  history.replaceState({folder:folder,movieId:button.movie.id},'')
+  playMovie(button.movie,button,false)
+}
+var heldChannel=0, lastChannelEvent=0
+window.addEventListener('blur',function(){heldChannel=0})
+function channelStep(e,k){
+  if(e.metaKey){
+    if(remote||e.shiftKey||e.altKey||e.ctrlKey)return 0
+    if(k===39||k===38)return 1
+    if(k===37||k===40)return -1
+    return 0
+  }
+  if(e.keyCode===427||e.keyCode===428)return e.keyCode===427?1:-1
+  if(k===427||e.key==='ChannelUp'||e.key==='MediaTrackNext'||(remote&&(k===33||e.key==='PageUp')))return 1
+  if(k===428||e.key==='ChannelDown'||e.key==='MediaTrackPrevious'||(remote&&(k===34||e.key==='PageDown')))return -1
+  return 0
+}
+var diagnostics=/[?&]keys=1(?:&|$)/.test(location.search)
+var stats={down:0,up:0,motion:0,wheel:0,last:'—',channels:[]}
+function renderStats(){
+  el('diagnostics').textContent='В плеере · keydown '+stats.down+' · keyup '+stats.up+' · mousemove '+stats.motion+' · wheel '+stats.wheel+' · '+stats.last
+  if(stats.channels.length)el('diagnostics').textContent+=' | '+stats.channels.join(' · ')
+}
+function traceKey(e,k){
+  if(!diagnostics||player.hidden||[8,13,27,461,10009].indexOf(k)>=0)return
+  stats[e.type==='keydown'?'down':'up']++
+  stats.last=e.type+' '+k
+  renderStats()
+}
+if(diagnostics)renderStats()
+window.addEventListener('keydown',function(e){
+  var k=remoteKey(e)
+  if(player.hidden&&folder&&([8,27,10009,461].indexOf(k)>=0||e.key==='BrowserBack'||e.key==='GoBack')){
+    e.preventDefault()
+    if(!e.repeat)history.back()
+    return
+  }
+  traceKey(e,k)
+  if(!player.hidden&&tracks&&!e.metaKey&&!e.ctrlKey&&!e.altKey){
+    if(k===84||e.code==='KeyT'||k===457||k===10221){
+      e.preventDefault()
+      if(!e.repeat)(trackPanel.hidden?openTracks:closeTracks)()
+      return
+    }
+    if(!trackPanel.hidden){
+      if([27,8,10009,461].indexOf(k)>=0||e.key==='BrowserBack'||e.key==='GoBack'){
+        e.preventDefault()
+        closeTracks()
+      }else if(k>=37&&k<=40){
+        e.preventDefault()
+        moveTrack(k===37||k===38?-1:1)
+      }else if(k===13){
+        e.preventDefault()
+        if(!e.repeat)activate()
+      }
+      return
+    }
+  }
+  var channel=channelStep(e,k)
+  if(channel&&!e.altKey&&!e.ctrlKey){
+    e.preventDefault()
+    resetSeek()
+    lastKey=Date.now()
+    ignoreWheelUntil=lastKey+800
+    document.body.classList.add('keys')
+    // Some remotes flag a new press as repeat, or omit keyup entirely.
+    var holding=channel===heldChannel&&lastKey-lastChannelEvent<(e.repeat?450:90)
+    lastChannelEvent=lastKey
+    heldChannel=channel
+    if(!holding)changeMovie(channel)
+    return
+  }
+  if(!player.hidden){
+    if(k!==37&&k!==39)resetSeek()
+    if([27,8,10009,461].indexOf(k)>=0||e.key==='BrowserBack'||e.key==='GoBack'){
+      e.preventDefault()
+      if(!e.repeat)back()
+      return
+    }
+    if(!remote && k!==37 && k!==39)return
+    if(k===10252||k===415||k===19){
+      e.preventDefault()
+      if(!e.repeat){
+        if(k===415)start()
+        else if(k===19)film.pause()
+        else toggle()
+      }
+      return
+    }
+  }
+  if(e.altKey||e.ctrlKey||e.metaKey)return
+  if(k===13){
+    if(el('library').contains(document.activeElement)||remote){
+      e.preventDefault()
+      if(!e.repeat)activate()
+    }
+    return
+  }
+  if(!k||k<37||k>40)return
+  e.preventDefault()
+  lastKey=Date.now()
+  document.body.classList.add('keys')
+  navigate(k)
+},true)
+
+// Some TV browsers send a burst of mouse events instead of a D-pad key.
+document.addEventListener('mousemove',function(e){
+  var old=point, now=Date.now()
+  point={x:e.clientX,y:e.clientY}
+  if(now-lastKey<300&&player.hidden)return
+  var locked=pointerLocked()
+  var dx=(!locked&&old&&point.x-old.x)||e.movementX||0
+  var dy=(!locked&&old&&point.y-old.y)||e.movementY||0
+  if(!dx&&!dy)return
+  document.body.classList.remove('keys')
+  if(!remote){
+    if(!player.hidden)reveal()
+    return
+  }
+  var step=Math.abs(dy)>=Math.abs(dx)?(dy>0?40:38):(dx>0?39:37)
+  if(!player.hidden){
+    if(diagnostics){
+      stats.motion++
+      renderStats()
+    }
+    if(now-lastKey<300)return
+    if(trackPanel.hidden&&(step===37||step===39)){
+      direction=step
+      lastMove=now
+      return pointerSeek(step,now)
+    }
+  }
+  if(step!==direction||now-lastMove>120||now-lastStep>400){
+    navigate(step)
+    lastStep=now
+    direction=step
+  }
+  lastMove=now
+})
+window.addEventListener('wheel',function(e){
+  if(!remote||e.ctrlKey||e.metaKey)return
+  if(!trackPanel.hidden){
+    e.preventDefault()
+    if(Date.now()-lastStep>250){
+      moveTrack((e.deltaY||e.deltaX)>0?1:-1)
+      lastStep=Date.now()
+    }
+    return
+  }
+  if(diagnostics&&!player.hidden){
+    stats.wheel++
+    stats.last='ΔX '+e.deltaX+' · ΔY '+e.deltaY
+    renderStats()
+  }
+  var now=Date.now(), key
+  if(now<ignoreWheelUntil){
+    e.preventDefault()
+    return
+  }
+  if(player.hidden)return
+  // Tizen stops mousemove a few pixels before the edge. Wheel deltas can
+  // be identical on both sides. A locked pointer has no absolute position.
+  var x=point?point.x:e.clientX
+  var edge=window.innerWidth*0.03
+  if(!pointerLocked()&&x<=edge)key=37
+  else if(!pointerLocked()&&x>=window.innerWidth-edge)key=39
+  else if(e.deltaX)key=e.deltaX>0?39:37
+  else if(hold&&hold.pointer)key=hold.key
+  else if((direction===37||direction===39)&&now-lastMove<800)key=direction
+  else if(e.deltaY)key=e.deltaY>0?39:37
+  if(!key)return
+  e.preventDefault()
+  // Samsung can emit wheel just before the corresponding CH keydown.
+  // Defer one sample without postponing it on every repeat.
+  if(!pendingWheel)pendingWheel=setTimeout(function(){
+    pendingWheel=null
+    if(!player.hidden&&Date.now()>=ignoreWheelUntil)pointerSeek(key,now)
+  },80)
+},{capture:true,passive:false})
+function activate(){
+  if(hold)resetSeek()
+  if(fullscreen()===film)return toggle()
+  var active=document.activeElement
+  if(active.tagName==='BUTTON')active.click()
+  else if(!player.hidden)toggle()
+}
+function remoteClick(e){
+  if(!remote)return
+  if(e.type==='click' && !e.isTrusted)return
+  e.preventDefault()
+  e.stopImmediatePropagation()
+  if(e.type==='click')activate()
+}
+document.addEventListener('mousedown',remoteClick,true)
+document.addEventListener('click',remoteClick,true)
+refresh()
+</script></html>

@@ -1,0 +1,15 @@
+# This working directory also contains personal files. Track only the server.
+/*
+!/.gitignore
+!/README.md
+!/Start.command
+!/server.mjs
+!/dlna.mjs
+!/mkv.mjs
+!/index.html
+!/remote-test.html
+!/mkv-player.js
+!/tracks.js
+!/check.mjs
+!/check-mkv.mjs
+!/check-tracks.mjs

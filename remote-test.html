@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Проверка пульта</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:4vh 5vw;background:#10141e;color:#f7f5ef;font:2vw/1.35 system-ui,sans-serif}
+header,main,nav{display:flex;align-items:center;justify-content:space-between}
+h1{font-size:3vw;margin:0}
+button,a{background:#253346;color:white;border:2px solid transparent;border-radius:.6em;font:inherit;padding:.45em .8em;margin-left:.5em;text-decoration:none}
+button:focus,a:focus,button:hover,a:hover{background:#a4f6da;color:#102332}
+p{margin:2vh 0;color:#c3d2e0}
+main{align-items:stretch}
+section{width:49%;padding:1.6vw;background:#1d2737;border-radius:1vw;overflow-wrap:anywhere}
+strong{font-size:4.2vw;display:block;color:#a4f6da}
+#motion{color:#ffdc95}
+#log{font:1.7vw/1.55 monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+#focus{font-size:1.5vw;color:#a4f6da}
+@media(max-aspect-ratio:1/1){body{font-size:3vw}header,main{display:block}section{width:100%;margin-bottom:1em}#log,#focus,h1{font-size:3vw}strong{font-size:6vw}}
+</style>
+<header><h1>Проверка пульта</h1><span id="focus"></span>
+<nav><button id="full">На весь экран</button><button id="clear">Сбросить</button><a href="/">К фильмам</a></nav></header>
+<p>Удерживайте → до края экрана. Запомните deltaX и deltaY, затем повторите с ←.</p>
+<main>
+<section>Последняя клавиша
+<strong id="number"></strong>
+<div id="fields"></div>
+<div id="counts"></div></section>
+<section>Указатель
+<strong id="motion"></strong>
+<div id="coords"></div>
+<div id="clicks"></div><div id="deltas"></div></section>
+</main>
+<p>Последние события клавиш · новые сверху</p>
+<div id="log"></div>
+<script>
+function el(id){return document.getElementById(id)}
+var counts,lines,moves,clicks,wheels,origin
+function reset(){
+  counts={keydown:0,keyup:0,keypress:0}
+  lines=[]
+  moves=clicks=wheels=0
+  origin=Date.now()
+  el('number').textContent='keyCode —'
+  el('fields').textContent='key —   ·   code —'
+  el('coords').textContent='X —   ·   Y —'
+  el('deltas').textContent='deltaX — · deltaY —'
+  el('log').textContent='Пока нет событий клавиш'
+  render()
+}
+function render(){
+  el('counts').textContent='keydown '+counts.keydown+' · keyup '+counts.keyup
+  el('motion').textContent='mousemove '+moves
+  el('clicks').textContent='click '+clicks+' · wheel '+wheels
+}
+function onKey(e){
+  counts[e.type]++
+  var n=typeof e.keyCode==='number'?e.keyCode:'—'
+  var fields='key '+(e.key===' '?'Space':e.key||'—')+' · code '+(e.code||'—')
+  el('number').textContent='keyCode '+n
+  el('fields').textContent=fields
+  var label=e.type+' · '+n+' · '+fields+' · which '+e.which+(e.repeat?' · repeat':'')
+  lines.unshift(((Date.now()-origin)/1000).toFixed(2)+' с  '+label)
+  lines.length=Math.min(6,lines.length)
+  el('log').textContent=lines.join('\n')
+  render()
+  if([33,34,37,38,39,40,427,428].indexOf(n)>=0||/^Arrow|^Channel/.test(e.key||''))e.preventDefault()
+}
+function focusStatus(){el('focus').textContent=document.hasFocus()?'Страница в фокусе':'Выберите страницу'}
+reset()
+focusStatus()
+window.addEventListener('focus',focusStatus)
+window.addEventListener('blur',focusStatus)
+;['keydown','keyup','keypress'].forEach(function(type){window.addEventListener(type,onKey,true)})
+window.addEventListener('mousemove',function(e){
+  moves++
+  el('coords').textContent='X '+e.clientX+' · Y '+e.clientY+' · ΔX '+(e.movementX||0)+' · ΔY '+(e.movementY||0)
+  render()
+},true)
+window.addEventListener('click',function(){clicks++;render()},true)
+window.addEventListener('wheel',function(e){
+  wheels++
+  el('deltas').textContent='deltaX '+e.deltaX+' · deltaY '+e.deltaY
+  render()
+},true)
+el('clear').onclick=function(){reset();this.blur()}
+el('full').onclick=function(){
+  var active=document.fullscreenElement||document.webkitFullscreenElement
+  var target=active?document:document.documentElement
+  var method=active?(document.exitFullscreen||document.webkitExitFullscreen):(target.requestFullscreen||target.webkitRequestFullscreen)
+  this.blur()
+  function unavailable(){el('full').textContent='Недоступно'}
+  if(!method)return unavailable()
+  try{
+    var result=method.call(target)
+    if(result&&result.catch)result.catch(unavailable)
+  }catch(err){unavailable()}
+}
+function screenChanged(){
+  el('full').textContent=document.fullscreenElement||document.webkitFullscreenElement?'Свернуть':'На весь экран'
+}
+document.addEventListener('fullscreenchange',screenChanged)
+document.addEventListener('webkitfullscreenchange',screenChanged)
+</script>
+</html>

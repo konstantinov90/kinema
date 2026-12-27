@@ -1,0 +1,258 @@
+var stopStream=null
+function disconnectStream(){
+  if(stopStream)stopStream()
+  stopStream=null
+}
+function el(id){return document.getElementById(id)}
+var tracks=null, audioIndex=-1, subtitleIndex=-1, mediaGeneration=0, subtitleGeneration=0
+var resumeAt=null, resumePlaying=true, trackPanel=el('trackPanel')
+var preferEnglish=false
+try{preferEnglish=localStorage.getItem('cinema.preferEnglish')==='true'}catch(err){}
+function renderEnglish(){
+  el('english').setAttribute('aria-pressed',String(preferEnglish))
+  el('english').textContent='Английский · '+(preferEnglish?'вкл':'выкл')
+}
+el('english').onclick=function(){
+  preferEnglish=!preferEnglish
+  renderEnglish()
+  try{localStorage.setItem('cinema.preferEnglish',String(preferEnglish))}catch(err){}
+}
+renderEnglish()
+
+function clearTracks(){
+  disconnectStream()
+  mediaGeneration++
+  subtitleGeneration++
+  resumeAt=null
+  resumePlaying=true
+  tracks=null
+  trackPanel.hidden=true
+  el('tracks').hidden=true
+  el('preparing').textContent=''
+  el('trackChoices').textContent=''
+  removeCaptions()
+}
+function removeCaptions(){
+  while(film.firstChild)film.removeChild(film.firstChild)
+}
+function preference(name,value){
+  try{
+    var key='cinema.'+name+'.'+currentMovie.id
+    if(value===null)localStorage.removeItem(key)
+    else if(value!==undefined)localStorage.setItem(key,String(value))
+    var stored=localStorage.getItem(key)
+    return stored===null?null:Number(stored)
+  }catch(err){return null}
+}
+function isEnglish(t){
+  if(/^(en|eng|english)([-_]|$)/i.test(t.language))return true
+  return (!t.language||t.language==='und')&&/\b(english|eng)\b|английск/i.test(t.title)
+}
+function englishRank(name,t){
+  var title=(t.title||'').replace(/[_-]/g,' ')
+  // Special-purpose labels take precedence over "Original" or "Full".
+  if(t.commentary||/\bcommentar(y|ies)\b|(^|[^а-яё])комментари/i.test(title))return 4
+  if(name==='audio'){
+    if(t.audioDescription||/\b(audio describ(ed|ing)|audio description|descriptive audio|AD)\b|тифлокоммент/i.test(title))return 3
+    if(t.original||/\boriginal\b|оригинал/i.test(title))return 1
+  }else{
+    if(t.forced||/\bforced\b|форсирован|вынужден/i.test(title))return 4
+    if(t.hearingImpaired||/\b(SDH|CC|closed captions?|hearing impaired)\b|слабослышащ/i.test(title))return 3
+    if(/\bfull\b|полн(ые|ая|ый)/i.test(title))return 1
+  }
+  return 2
+}
+function preferredIndex(name,choices){
+  var supported=choices.filter(function(t){return t.supported})
+  var candidates=preferEnglish?supported.filter(isEnglish):[]
+  if(candidates.length){
+    return candidates.reduce(function(best,t){
+      var diff=englishRank(name,t)-englishRank(name,best)
+      return diff<0||(diff===0&&t.default&&!best.default)?t:best
+    }).index
+  }
+  var saved=preference(name)
+  if(supported.some(function(t){return t.index===saved}))return saved
+  if(name==='subtitle')return -1
+  var selected=supported.filter(function(t){return t.default})[0]||supported[0]
+  return selected?selected.index:-1
+}
+function trackName(t,i){
+  var languages={rus:'Русский',eng:'Английский',deu:'Немецкий',ger:'Немецкий',fra:'Французский',fre:'Французский',jpn:'Японский',spa:'Испанский',und:''}
+  var lang=languages[t.language]===undefined?t.language:languages[t.language]
+  return (i+1)+'. '+[lang,t.title,t.codec].filter(Boolean).join(' · ')
+}
+function requestTrack(action,generation,done,subToken){
+  function stale(){
+    return generation!==mediaGeneration||(subToken!==undefined&&subToken!==subtitleGeneration)
+  }
+  if(stale())return
+  var request=new XMLHttpRequest()
+  request.open('GET','/mkv/'+currentMovie.id+'/'+action)
+  function fail(message){
+    if(stale())return
+    el('preparing').textContent=''
+    el('error').textContent=message||'Не удалось подготовить файл. Проверьте FFmpeg и ffprobe на Mac.'
+    reveal()
+  }
+  request.onerror=function(){fail('Потеряно соединение с сервером.')}
+  request.onload=function(){
+    if(stale())return
+    var data
+    try{data=JSON.parse(request.responseText)}catch(err){return fail()}
+    if(request.status===202){
+      var title=subToken!==undefined?'Подготовка субтитров':currentMovie.audio?'Подготовка аудио':'Подготовка видео'
+      el('preparing').textContent=data.waiting?'Ожидание FFmpeg…':title+' · '+data.progress+'%'
+      setTimeout(function(){requestTrack(action,generation,done,subToken)},750)
+      return
+    }
+    if(request.status!==200)return fail(data.error)
+    el('preparing').textContent=''
+    done(data)
+  }
+  request.send()
+}
+function captions(){
+  removeCaptions()
+  var token=++subtitleGeneration
+  if(subtitleIndex===-1)return
+  requestTrack('prepare/'+subtitleIndex+'.vtt',mediaGeneration,function(result){
+    var t=tracks.subtitles.filter(function(t){return t.index===subtitleIndex})[0]
+    var track=document.createElement('track')
+    track.kind='subtitles'
+    track.label=t.title||t.language
+    track.srclang=t.language
+    track.default=true
+    track.src=result.url
+    track.onerror=function(){
+      if(token===subtitleGeneration)el('error').textContent='Не удалось загрузить субтитры.'
+    }
+    film.appendChild(track)
+    if(track.track)track.track.mode='showing'
+  },token)
+}
+function prepareMovie(autoplay,legacy){
+  disconnectStream()
+  var generation=++mediaGeneration
+  resetSeek()
+  resumePending=true
+  film.pause()
+  film.autoplay=autoplay
+  el('error').textContent=''
+  if(!legacy&&typeof openMovieStream==='function'){
+    var at=resumeAt===null?readPosition(currentMovie):resumeAt
+    if(at>=tracks.duration)at=0
+    var url='/mkv/'+currentMovie.id+'/stream/'+audioIndex+'.mp4'
+    stopStream=openMovieStream(url,tracks.duration,at,audioIndex!==-1,function(){
+      if(generation!==mediaGeneration)return
+      if(!resumePending)resumeAt=film.currentTime
+      prepareMovie(autoplay,true)
+    })
+    if(stopStream){
+      el('preparing').textContent=''
+      captions()
+      if(autoplay)start()
+      return
+    }
+  }
+  el('preparing').textContent='Подготовка видео…'
+  requestTrack('prepare/'+audioIndex+'.mp4',generation,function(result){
+    film.src=result.url
+    captions()
+    if(autoplay)start()
+  })
+}
+function loadMkv(){
+  film.pause()
+  film.removeAttribute('src')
+  film.load()
+  el('preparing').textContent='Чтение дорожек…'
+  requestTrack('tracks',mediaGeneration,function(data){
+    tracks=data
+    // Keep automatic choices separate from explicit per-movie overrides.
+    audioIndex=preferredIndex('audio',data.audio)
+    subtitleIndex=preferredIndex('subtitle',data.subtitles)
+    el('tracks').hidden=false
+    prepareMovie(true)
+  })
+}
+function closeTracks(){
+  trackPanel.hidden=true
+  ;(remote?el('toggle'):film).focus()
+  reveal()
+}
+function openTracks(){
+  if(!tracks)return
+  resetSeek()
+  clearTimeout(hideTimer)
+  player.classList.remove('quiet')
+  trackPanel.hidden=false
+  var container=el('trackChoices')
+  container.textContent=''
+  function heading(text){
+    var h=document.createElement('h3')
+    h.textContent=text
+    container.appendChild(h)
+  }
+  function choice(label,selected,choose){
+    var b=document.createElement('button')
+    b.textContent=(selected?'✓  ':'')+label
+    b.setAttribute('aria-pressed',String(selected))
+    b.onclick=function(){closeTracks();choose()}
+    container.appendChild(b)
+  }
+  heading(tracks.audio.length?'Звук':'Нет аудиодорожек')
+  function applyAudio(index){
+    if(!resumePending){
+      resumePlaying=!film.paused
+      savePosition()
+      resumeAt=film.currentTime
+    }
+    audioIndex=index
+    prepareMovie(resumePlaying)
+  }
+  tracks.audio.forEach(function(t,i){
+    choice(trackName(t,i),audioIndex===t.index,function(){
+      preference('audio',t.index)
+      if(audioIndex===t.index&&film.getAttribute('src')&&!film.error)return
+      applyAudio(t.index)
+    })
+  })
+  heading('Субтитры')
+  function updateCaptions(){
+    if(!resumePending){
+      el('preparing').textContent=''
+      el('error').textContent=''
+      captions()
+    }
+  }
+  function chooseSubtitle(index){
+    preference('subtitle',index)
+    subtitleIndex=index
+    updateCaptions()
+  }
+  choice('Выключены',subtitleIndex===-1,function(){chooseSubtitle(-1)})
+  tracks.subtitles.forEach(function(t,i){
+    if(!t.supported)return
+    choice(trackName(t,i),subtitleIndex===t.index,function(){chooseSubtitle(t.index)})
+  })
+  if(tracks.subtitles.some(function(t){return !t.supported}))heading('Некоторые форматы субтитров не поддерживаются')
+  if(preference('audio')!==null||preference('subtitle')!==null){
+    choice('Вернуть общие настройки',false,function(){
+      preference('audio',null)
+      preference('subtitle',null)
+      var audio=preferredIndex('audio',tracks.audio)
+      subtitleIndex=preferredIndex('subtitle',tracks.subtitles)
+      if(audio!==audioIndex)applyAudio(audio)
+      else updateCaptions()
+    })
+  }
+  el('closeTracks').focus()
+}
+function moveTrack(step){
+  var buttons=trackPanel.querySelectorAll('button')
+  var i=Array.prototype.indexOf.call(buttons,document.activeElement)
+  buttons[(i+step+buttons.length)%buttons.length].focus()
+}
+el('tracks').onclick=openTracks
+el('closeTracks').onclick=closeTracks
