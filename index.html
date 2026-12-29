@@ -11,11 +11,11 @@ button:focus,body:not(.keys):not(.remote) button:hover{outline:none;background:#
 button:focus{outline:3px solid white;outline-offset:3px}
 .remote:not(.moving),.remote:not(.moving) *{cursor:none}
 /* Some TV browsers ignore cursor:none but render a custom cursor. */
-.remote:not(.moving) #player,.remote:not(.moving) #player *{cursor:url("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7") 0 0,none!important}
-.remote.moving,.remote.moving #player,.remote.moving video{cursor:default}
+.remote #player,.remote #player *{cursor:url("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7") 0 0,none!important}
+.remote.moving{cursor:default}
 .remote #film{pointer-events:none}
 #tvPointer{display:none;position:absolute;z-index:5;pointer-events:none;width:18px;height:18px;border:3px solid white;border-radius:50%;box-shadow:0 0 4px black;transform:translate(-50%,-50%)}
-.remote.locked.moving #tvPointer{display:block}
+.remote.moving #tvPointer{display:block}
 header button{font-size:.85em;margin-left:.7em}
 header h1{margin-right:auto}
 #english[aria-pressed=true]:not(:focus){color:#a4f6da;border-color:currentColor}
@@ -133,7 +133,8 @@ function fullscreen(){
   return document.fullscreenElement||document.webkitFullscreenElement
 }
 var samsung=/Tizen|SamsungBrowser.*TV|Samsung.*Smart[- ]?TV/i.test(navigator.userAgent)
-var nativeVideo=/[?&]native=1(?:&|$)/.test(location.search)
+var nativeVideo=samsung?!/[?&]native=0(?:&|$)/.test(location.search):/[?&]native=1(?:&|$)/.test(location.search)
+var menuExitAt=0
 var cursorTimer, lockTarget=null
 function releaseCursor(){
   lockTarget=null
@@ -142,7 +143,6 @@ function releaseCursor(){
 document.addEventListener('pointerlockchange',function(){
   point=null
   if(document.pointerLockElement&&!lockTarget)releaseCursor()
-  document.body.classList.toggle('locked',!!document.pointerLockElement)
   hideCursor()
 })
 window.addEventListener('pagehide',releaseCursor)
@@ -158,12 +158,20 @@ function cursorMoved(){
 }
 function changeScreen(enter){
   if(!!fullscreen()===enter)return
-  var videoOnly=currentMovie&&!currentMovie.audio&&currentMovie.ext!=='mkv'&&nativeVideo&&(film.requestFullscreen||film.webkitRequestFullscreen)
+  var videoOnly=currentMovie&&!currentMovie.audio&&(samsung||currentMovie.ext!=='mkv')&&nativeVideo&&(film.requestFullscreen||film.webkitRequestFullscreen)
   var target=enter?(videoOnly?film:player):document
   var method=enter?(target.requestFullscreen||target.webkitRequestFullscreen):(document.exitFullscreen||document.webkitExitFullscreen)
   if(!method)return
-  function failed(){releaseCursor();reveal()}
-  if(!enter)releaseCursor()
+  function failed(){
+    releaseCursor()
+    if(videoOnly&&enter&&!player.hidden&&!fullscreen()){
+      nativeVideo=false
+      changeScreen(true)
+    }
+    reveal()
+  }
+  if(enter)menuExitAt=0
+  else releaseCursor()
   if(enter&&samsung&&target.requestPointerLock){
     // Fullscreen consumes the gesture, so request pointer lock first.
     lockTarget=target
@@ -186,6 +194,8 @@ function screenChanged(){
     if(previous)previous.focus()
   }else if(remote){
     if(fullscreen()===film)film.focus()
+    else if(!trackPanel.hidden)el('closeTracks').focus()
+    else if(!fullscreen()&&Date.now()-menuExitAt<1000)el(tracks?'tracks':'full').focus()
     else el('toggle').focus()
   }
   el('full').textContent=fullscreen()?'Свернуть':'На весь экран'
@@ -353,7 +363,7 @@ function playMovie(item,button,fromClick){
   el('audioTitle').textContent=item.audio?'♫  '+leaf(item.name).slice(0,-5):''
   el('error').textContent=''
   var mkv=item.ext==='mkv'
-  if((mkv||item.audio)&&fullscreen()===film)changeScreen(false)
+  if((item.audio||(mkv&&!samsung))&&fullscreen()===film)changeScreen(false)
   film.autoplay=true
   film.controls=!remote
   if(mkv)loadMkv()
@@ -484,7 +494,14 @@ function navigate(k,repeat){
   if(!player.hidden){
     if(!trackPanel.hidden)return moveTrack(step)
     if(!remote&&(k===37||k===39))return beginSeek(k,step,false,repeat)
-    if(fullscreen()===film)return
+    if(fullscreen()===film){
+      // A native fullscreen video cannot display sibling controls.
+      if(samsung&&k===38){
+        menuExitAt=Date.now()
+        changeScreen(false)
+      }
+      return
+    }
     resetSeek()
     if(remote){
       var controls=[el('back'),el('full'),el('toggle')]
@@ -637,12 +654,15 @@ document.addEventListener('mousemove',function(e){
   if(document.pointerLockElement){
     old=old||{x:innerWidth/2,y:innerHeight/2}
     point={x:Math.max(0,Math.min(innerWidth,old.x+e.movementX)),y:Math.max(0,Math.min(innerHeight,old.y+e.movementY))}
-    el('tvPointer').style.left=point.x+'px'
-    el('tvPointer').style.top=point.y+'px'
   }else point={x:e.clientX,y:e.clientY}
   var dx=(old&&point.x-old.x)||e.movementX||0
   var dy=(old&&point.y-old.y)||e.movementY||0
   if(!dx&&!dy)return
+  if(fullscreen()===film&&Math.abs(dx)<2&&Math.abs(dy)<2)return
+  if(samsung&&!player.hidden){
+    el('tvPointer').style.left=point.x+'px'
+    el('tvPointer').style.top=point.y+'px'
+  }
   cursorMoved()
   if(now-lastKey<300&&player.hidden)return
   document.body.classList.remove('keys')
@@ -652,6 +672,7 @@ document.addEventListener('mousemove',function(e){
   }
   var step=Math.abs(dy)>=Math.abs(dx)?(dy>0?40:38):(dx>0?39:37)
   if(!player.hidden){
+    if(now-menuExitAt<450)return
     if(diagnostics){
       stats.motion++
       renderStats()

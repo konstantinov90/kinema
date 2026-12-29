@@ -366,6 +366,7 @@ function closeTracks(){
 }
 function openTracks(){
   if(!tracks)return
+  if(fullscreen()===film)changeScreen(false)
   resetSeek()
   clearTimeout(hideTimer)
   player.classList.remove('quiet')
