@@ -158,6 +158,33 @@ async function streamMovie(req,res,file,tracks,index,seconds){
   })
 }
 
+// Keep absolute timestamps across windows. Flush each cue as it is decoded.
+function streamCaptions(req,res,file,tracks,index,start){
+  if(start>=tracks.duration)return res.writeHead(416).end()
+  if(res.destroyed)return
+  if(live.size>=6)return res.writeHead(503).end()
+  const end=Math.min(start+120,tracks.duration)
+  res.setHeader('Content-Type','text/vtt; charset=utf-8')
+  res.setHeader('X-Caption-End',String(end))
+  if(req.method==='HEAD')return res.end()
+  const child=spawn('ffmpeg',['-nostdin','-v','error','-ss',String(start),'-copyts','-start_at_zero',
+    ...input(file),'-map','0:'+index,'-to',String(end),'-c:s','webvtt',
+    '-flush_packets','1','-f','webvtt','pipe:1'],{stdio:['ignore','pipe','ignore']})
+  live.add(child)
+  child.stdout.pipe(res,{end:false})
+  res.once('close',()=>{
+    if(child.exitCode===null)child.kill('SIGKILL')
+  })
+  child.on('error',err=>console.warn('Subtitle stream:',err.message))
+  child.once('close',code=>{
+    live.delete(child)
+    if(res.destroyed)return
+    if(code===0)res.end()
+    else if(!res.headersSent)res.writeHead(500).end()
+    else res.destroy()
+  })
+}
+
 function startJob(id,file,tracks,index,subtitle){
   const output=path.join(cache,id)
   const args=['-nostdin','-v','error','-progress','pipe:1',...input(file)]
@@ -214,7 +241,10 @@ export async function serveMkv(req,res,item,file,action,stream){
   const choices=subtitle?tracks.subtitles:tracks.audio
   if(!choices.some(t=>t.index===index&&t.supported)&&!(index===-1&&!subtitle&&!choices.length))
     return res.writeHead(404).end()
-  if(match[1]==='stream'&&!subtitle&&match[4])return streamMovie(req,res,file,tracks,index,Number(match[4]))
+  if(match[1]==='stream'&&match[4]){
+    const send=subtitle?streamCaptions:streamMovie
+    return send(req,res,file,tracks,index,Number(match[4]))
+  }
   if(match[1]==='stream'||match[4])return res.writeHead(404).end()
   const id=version+'-'+index+'.'+match[3]
   if(match[1]==='media'){

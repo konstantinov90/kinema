@@ -13,7 +13,7 @@ const dir=await mkdtemp(path.join((await loadConfig()).root,'Test-MKV-'))
 const name='Проверка.mkv'
 try{
   const sub=path.join(dir,'sample.srt')
-  await writeFile(sub,'1\n00:00:00,000 --> 00:00:01,500\nПривет!\n')
+  await writeFile(sub,'1\n00:00:00,000 --> 00:00:01,500\nПривет!\n\n2\n00:00:04,000 --> 00:00:05,500\nПосле перемотки\n')
   await run('ffmpeg',['-v','error','-f','lavfi','-i','color=blue:s=320x180:d=6',
     '-f','lavfi','-i','sine=f=440:d=6','-f','lavfi','-i','sine=f=880:d=6','-i',sub,
     '-map','0:v','-map','1:a','-map','2:a','-map','3:s','-c:v','libx264','-g','25',
@@ -75,6 +75,16 @@ try{
 
   }
   assert.notEqual(sounds[0],sounds[1])
+  const subUrl=endpoint+'/stream/'+tracks.subtitles[0].index+'.vtt/'
+  assert.equal((await fetch(subUrl+'900')).status,416)
+  assert.equal((await fetch(endpoint+'/stream/1.vtt/0')).status,404)
+  const first=await fetch(subUrl+'0')
+  assert.match(first.headers.get('content-type'),/^text\/vtt/)
+  assert.equal(Number(first.headers.get('x-caption-end')),tracks.duration)
+  assert.match(await first.text(),/^WEBVTT[\s\S]*Привет!/)
+  const afterSeek=await (await fetch(subUrl+'3')).text()
+  assert.doesNotMatch(afterSeek,/Привет!/)
+  assert.match(afterSeek,/00:04\.\d+ --> [^\n]+\nПосле перемотки/)
   const captions=await fetch(await prepare(tracks.subtitles[0].index+'.vtt'))
   assert.match(captions.headers.get('content-type'),/^text\/vtt/)
   assert.match(await captions.text(),/^WEBVTT[\s\S]*Привет!/)

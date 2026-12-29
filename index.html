@@ -13,6 +13,9 @@ button:focus{outline:3px solid white;outline-offset:3px}
 /* Some TV browsers ignore cursor:none but render a custom cursor. */
 .remote:not(.moving) #player,.remote:not(.moving) #player *{cursor:url("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7") 0 0,none!important}
 .remote.moving,.remote.moving #player,.remote.moving video{cursor:default}
+.remote #film{pointer-events:none}
+#tvPointer{display:none;position:absolute;z-index:5;pointer-events:none;width:18px;height:18px;border:3px solid white;border-radius:50%;box-shadow:0 0 4px black;transform:translate(-50%,-50%)}
+.remote.locked.moving #tvPointer{display:block}
 header button{font-size:.85em;margin-left:.7em}
 header h1{margin-right:auto}
 #english[aria-pressed=true]:not(:focus){color:#a4f6da;border-color:currentColor}
@@ -58,6 +61,7 @@ video::cue{background-color:rgba(0,0,0,.7);color:white}
 <div id="folders"></div>
 <div id="list"></div></main>
 <section id="player" hidden>
+<div id="tvPointer"></div>
 <video id="film" controls autoplay playsinline></video>
 <div id="audioTitle"></div>
 <div id="toolbar"><button id="back">← К фильмам</button><span id="title"></span><button id="tracks" hidden>Звук и субтитры</button><button id="full">На весь экран</button></div>
@@ -130,7 +134,18 @@ function fullscreen(){
 }
 var samsung=/Tizen|SamsungBrowser.*TV|Samsung.*Smart[- ]?TV/i.test(navigator.userAgent)
 var nativeVideo=/[?&]native=1(?:&|$)/.test(location.search)
-var cursorTimer
+var cursorTimer, lockTarget=null
+function releaseCursor(){
+  lockTarget=null
+  if(document.pointerLockElement&&document.exitPointerLock)document.exitPointerLock()
+}
+document.addEventListener('pointerlockchange',function(){
+  point=null
+  if(document.pointerLockElement&&!lockTarget)releaseCursor()
+  document.body.classList.toggle('locked',!!document.pointerLockElement)
+  hideCursor()
+})
+window.addEventListener('pagehide',releaseCursor)
 function hideCursor(){
   clearTimeout(cursorTimer)
   document.body.classList.remove('moving')
@@ -147,13 +162,23 @@ function changeScreen(enter){
   var target=enter?(videoOnly?film:player):document
   var method=enter?(target.requestFullscreen||target.webkitRequestFullscreen):(document.exitFullscreen||document.webkitExitFullscreen)
   if(!method)return
-  function failed(){reveal()}
+  function failed(){releaseCursor();reveal()}
+  if(!enter)releaseCursor()
+  if(enter&&samsung&&target.requestPointerLock){
+    // Fullscreen consumes the gesture, so request pointer lock first.
+    lockTarget=target
+    try{
+      var lock=target.requestPointerLock()
+      if(lock&&lock.catch)lock.catch(function(){lockTarget=null})
+    }catch(err){lockTarget=null}
+  }
   try{
     var result=method.call(target)
     if(result&&result.catch)result.catch(failed)
   }catch(err){failed()}
 }
 function screenChanged(){
+  if(!fullscreen())releaseCursor()
   resetSeek()
   hideCursor()
   if(player.hidden){
@@ -260,7 +285,7 @@ function beginSeek(key,step,channel,repeat){
     }
   }
   // Discard late auto-repeats after release, blur or a direction change.
-  if(repeat)return
+  if(repeat&&(!channel||now-lastChannelEvent<750))return
   var second=channel&&pendingTap&&pendingTap.step===step&&now-pendingTap.time<=doubleTapMs
   if(pendingTap&&!second)seekBy(pendingTap.step,10)
   resetSeek()
@@ -351,6 +376,7 @@ function back(){
   if(!el('player').hidden)history.back()
 }
 function showLibrary(){
+  releaseCursor()
   resetSeek()
   savePosition()
   currentMovie=null
@@ -559,7 +585,10 @@ window.addEventListener('keydown',function(e){
       lastChannelEvent=lastKey
       heldChannel=k
       if(!holding)changeMovie(channel)
-    }else beginSeek(k,channel,true,e.repeat)
+    }else{
+      beginSeek(k,channel,true,e.repeat)
+      lastChannelEvent=lastKey
+    }
     return
   }
   if(!player.hidden){
@@ -568,7 +597,9 @@ window.addEventListener('keydown',function(e){
       beginSeek(k,k===37?-1:1,false,e.repeat)
       return
     }
-    if(remote||(k!==37&&k!==39))resetSeek()
+    // Extra unidentified TV key events must not cancel a pending channel tap.
+    if(!k||e.key==='Unidentified'&&k===229)return
+    if(!pendingTap&&(remote||(k!==37&&k!==39)))resetSeek()
     if([27,8,10009,461].indexOf(k)>=0||e.key==='BrowserBack'||e.key==='GoBack'){
       e.preventDefault()
       if(!e.repeat)back()
@@ -603,12 +634,17 @@ window.addEventListener('keydown',function(e){
 // Some TV browsers send a burst of mouse events instead of a D-pad key.
 document.addEventListener('mousemove',function(e){
   var old=point, now=Date.now()
-  point={x:e.clientX,y:e.clientY}
+  if(document.pointerLockElement){
+    old=old||{x:innerWidth/2,y:innerHeight/2}
+    point={x:Math.max(0,Math.min(innerWidth,old.x+e.movementX)),y:Math.max(0,Math.min(innerHeight,old.y+e.movementY))}
+    el('tvPointer').style.left=point.x+'px'
+    el('tvPointer').style.top=point.y+'px'
+  }else point={x:e.clientX,y:e.clientY}
   var dx=(old&&point.x-old.x)||e.movementX||0
   var dy=(old&&point.y-old.y)||e.movementY||0
-  if(!dx&&!dy&&old)return
+  if(!dx&&!dy)return
   cursorMoved()
-  if((!dx&&!dy)||(now-lastKey<300&&player.hidden))return
+  if(now-lastKey<300&&player.hidden)return
   document.body.classList.remove('keys')
   if(!remote){
     if(!player.hidden)reveal()

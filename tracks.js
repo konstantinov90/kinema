@@ -40,6 +40,8 @@ function clearTracks(){
   removeCaptions()
 }
 function removeCaptions(){
+  if(stopCaptions)stopCaptions()
+  stopCaptions=null
   while(film.firstChild)film.removeChild(film.firstChild)
 }
 function preference(name,value){
@@ -119,17 +121,118 @@ function requestTrack(action,generation,done,subToken){
   }
   request.send()
 }
+var stopCaptions=null
+function streamCaptions(track,at,fallback){
+  var text=track.track, origin=direct?direct.origin:0
+  var request,timer,from,end,stopped=false
+  var url='/mkv/'+currentMovie.id+'/stream/'+subtitleIndex+'.vtt/'
+  function stop(){
+    stopped=true
+    clearTimeout(timer)
+    film.removeEventListener('timeupdate',check)
+    film.removeEventListener('seeking',check)
+    if(request)request.abort()
+  }
+  function fail(){
+    if(stopped)return
+    stop()
+    fallback()
+  }
+  function seconds(value){
+    return value.split(':').reduce(function(n,part){return n*60+Number(part)},0)
+  }
+  function load(start){
+    var xhr=request=new XMLHttpRequest(), consumed=0
+    xhr.open('GET',url+start)
+    xhr.timeout=45000
+    xhr.onerror=xhr.ontimeout=fail
+    function read(final){
+      if(stopped||xhr!==request||xhr.status!==200)return
+      var data=xhr.responseText, boundary
+      // FFmpeg emits a blank line before each cue, including the first.
+      while(consumed<data.length){
+        boundary=data.indexOf('\n\n',consumed)
+        if(boundary<0&&!final)return
+        var block=data.slice(consumed,boundary<0?data.length:boundary).trim()
+        consumed=boundary<0?data.length:boundary+2
+        if(!block||block==='WEBVTT')continue
+        var match=/^([\d:.]+) --> ([\d:.]+)[^\n]*\n([\s\S]*)$/.exec(block)
+        if(!match)return fail()
+        var a=seconds(match[1]), b=seconds(match[2])
+        if(b<=origin||b<=a||(a<start&&start!==from))continue
+        try{text.addCue(new VTTCue(Math.max(0,a-origin),b-origin,match[3]))}
+        catch(err){return fail()}
+      }
+    }
+    xhr.onprogress=function(){read(false)}
+    xhr.onload=function(){
+      if(stopped||xhr!==request)return
+      var until=Number(xhr.getResponseHeader('X-Caption-End'))
+      if(xhr.status!==200||!(until>start))return fail()
+      read(true)
+      if(stopped)return
+      request=null
+      end=until
+      check()
+    }
+    xhr.send()
+  }
+  function reset(t){
+    if(request)request.abort()
+    while(text.cues&&text.cues.length)text.removeCue(text.cues[0])
+    from=Math.max(0,Math.floor(t)-15)
+    end=from
+    load(from)
+  }
+  function check(){
+    if(stopped||resumePending)return
+    var t=movieTime()
+    if(t<from||t>=end+(request?120:0)){
+      if(!timer&&t<tracks.duration)timer=setTimeout(function retry(){
+        if(hold&&hold.repeating){timer=setTimeout(retry,250);return}
+        timer=null
+        reset(movieTime())
+      },150)
+    }else{
+      clearTimeout(timer)
+      timer=null
+      if(!request&&end<tracks.duration&&end-t<25)load(end)
+    }
+  }
+  film.addEventListener('timeupdate',check)
+  film.addEventListener('seeking',check)
+  reset(at)
+  return stop
+}
 function captions(){
   removeCaptions()
   var token=++subtitleGeneration
   if(subtitleIndex===-1)return
-  requestTrack('prepare/'+subtitleIndex+'.vtt',mediaGeneration,function(result){
-    var t=tracks.subtitles.filter(function(t){return t.index===subtitleIndex})[0]
+  var t=tracks.subtitles.filter(function(t){return t.index===subtitleIndex})[0]
+  function createTrack(){
     var track=document.createElement('track')
     track.kind='subtitles'
     track.label=t.title||t.language
     track.srclang=t.language
     track.default=true
+    return track
+  }
+  var track=createTrack()
+  if(tracks.duration&&window.VTTCue&&track.track&&track.track.addCue){
+    film.appendChild(track)
+    track.track.mode='showing'
+    var at=resumePending?(resumeAt===null?readPosition(currentMovie):resumeAt):movieTime()
+    if(direct)at=movieTime()
+    stopCaptions=streamCaptions(track,at>=tracks.duration?0:at,legacy)
+    return
+  }
+  legacy()
+  function legacy(){
+    removeCaptions()
+    requestTrack('prepare/'+subtitleIndex+'.vtt',mediaGeneration,attach,token)
+  }
+  function attach(result){
+    var track=createTrack()
     track.src=result.url
     // A direct MP4 starts at the preceding keyframe, while VTT uses movie time.
     var offset=direct?direct.origin:0
@@ -150,7 +253,7 @@ function captions(){
     }
     film.appendChild(track)
     if(track.track)track.track.mode='showing'
-  },token)
+  }
 }
 // TVs without working MediaSource can still play fragmented MP4 directly.
 // HEAD gives the exact keyframe origin without starting a second encoder.
@@ -182,6 +285,7 @@ function openDirect(url,at,autoplay,generation){
     request.send()
   }
   state.seek=function(to){
+    removeCaptions()
     if(!resumePending)state.play=!film.paused
     state.forwardFrom=to>movieTime()?state.origin:-1
     resumePending=true
@@ -206,6 +310,7 @@ function openDirect(url,at,autoplay,generation){
 }
 function prepareMovie(autoplay,mode){
   disconnectStream()
+  removeCaptions()
   var generation=++mediaGeneration
   resetSeek()
   resumePending=true
