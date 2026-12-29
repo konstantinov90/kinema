@@ -12,7 +12,6 @@ console.log('Папка фильмов — '+root)
 const page = await readFile(new URL('./index.html', import.meta.url))
 const playerScript = await readFile(new URL('./mkv-player.js', import.meta.url))
 const trackScript = await readFile(new URL('./tracks.js', import.meta.url))
-const remoteTest = await readFile(new URL('./remote-test.html', import.meta.url))
 const formats = new Map(Object.entries({
   mp4:'video/mp4', m4v:'video/mp4', mkv:'video/x-matroska', webm:'video/webm',
   mov:'video/quicktime', avi:'video/x-msvideo', mpg:'video/mpeg', mpeg:'video/mpeg',
@@ -117,7 +116,6 @@ async function serve(req,res,base) {
     if (route==='/') return res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'}).end(page)
     if (route==='/mkv-player.js') return res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8'}).end(playerScript)
     if (route==='/tracks.js') return res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8'}).end(trackScript)
-    if (route==='/test'||route==='/test/') return res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'}).end(remoteTest)
     if (route==='/catalog') return res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(await catalog()))
     if (route==='/movies') return res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify((await catalog()).movies))
     const mkv=/^\/mkv\/([0-9a-f]{32})\/(.+)$/.exec(route)

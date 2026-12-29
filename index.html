@@ -30,7 +30,6 @@ header h1{margin-right:auto}
 #info{overflow-wrap:anywhere;margin:.6em 0}
 #up{font-size:.85em;margin-bottom:.5em}
 small{font-size:20px;line-height:2.88;float:right;opacity:.75;margin-left:1em}
-#diagnostics{display:block;font-size:22px;line-height:1.4;margin-top:12px;border-top:1px solid currentColor;padding-top:8px;white-space:pre-line}
 .resume:empty{display:none}
 .resume{display:block;font-size:22px;margin-top:8px;opacity:.85}
 p{color:#c3d2e0}
@@ -113,15 +112,7 @@ film.onloadedmetadata=function(){
   if(at>0&&at<film.duration)film.currentTime=at
   resumePending=false
 }
-// Direct MKV skips replace the video source and may never fire seeked.
-film.onloadeddata=function(){
-  if(diagnostics&&direct&&!player.hidden)traceChannel('позиция '+clock(movieTime()))
-}
-film.onended=savePosition
-film.onseeked=function(){
-  savePosition()
-  if(diagnostics&&!player.hidden)traceChannel('позиция '+clock(movieTime()))
-}
+film.onended=film.onseeked=savePosition
 window.addEventListener('pagehide',savePosition)
 document.addEventListener('visibilitychange',function(){
   if(document.hidden)savePosition()
@@ -151,10 +142,6 @@ var cursorTimer, lockTarget=null
 function lockedElement(){
   return document.pointerLockElement||document.webkitPointerLockElement
 }
-function cursorStatus(value){
-  if(!diagnostics)return
-  stats.cursor=value
-}
 function releaseCursor(){
   lockTarget=null
   var exit=document.exitPointerLock||document.webkitExitPointerLock
@@ -163,13 +150,11 @@ function releaseCursor(){
 function cursorLockChanged(){
   point=null
   if(lockedElement()&&!lockTarget)return releaseCursor()
-  if(lockTarget)cursorStatus(lockedElement()?'активен':'потерян')
   hideCursor()
 }
-function cursorLockFailed(error){
+function cursorLockFailed(){
   if(!lockTarget)return
   lockTarget=null
-  cursorStatus(error&&error.name||'отклонён')
 }
 document.addEventListener('pointerlockchange',cursorLockChanged)
 document.addEventListener('webkitpointerlockchange',cursorLockChanged)
@@ -203,7 +188,6 @@ function changeScreen(enter){
   if(enter)menuExitAt=0
   else releaseCursor()
   var requestLock=target.requestPointerLock||target.webkitRequestPointerLock
-  if(enter&&samsung)cursorStatus(requestLock?'запрошен':'нет API')
   if(enter&&samsung&&requestLock){
     // Fullscreen consumes the gesture, so request pointer lock first.
     lockTarget=target
@@ -218,9 +202,6 @@ function changeScreen(enter){
   }catch(err){failed()}
 }
 function screenChanged(){
-  if(diagnostics&&fullscreen()){
-    stats.screen=fullscreen()===film?'видео':'панель'
-  }
   if(!fullscreen())releaseCursor()
   resetSeek()
   hideCursor()
@@ -277,9 +258,7 @@ function remoteKey(e){
 }
 window.addEventListener('keyup',function(e){
   var k=remoteKey(e)
-  traceKey(e,k)
   if(heldChannel===k)heldChannel=0
-  if(diagnostics&&!player.hidden&&channelStep(e,k))traceChannel('↑'+k)
   if(!hold||hold.key!==k)return
   if(hold.channel){
     e.preventDefault()
@@ -293,7 +272,6 @@ function seekBy(step,seconds){
   el('speed').textContent=step<0?'← '+label:label+' →'
   var before=movieTime()
   var target=Math.max(0,Math.min(duration,before+step*seconds))
-  if(diagnostics)traceChannel('перемотка '+clock(before)+' → '+clock(target))
   if(direct)direct.seek(target)
   else film.currentTime=target
   updateTime()
@@ -378,7 +356,6 @@ function playMovie(item,button,fromClick){
     savePosition()
     markPosition(previous)
   }
-  if(player.hidden)stats=newStats()
   clearTracks()
   previous=button
   currentMovie=item
@@ -429,10 +406,7 @@ function showLibrary(){
   film.load()
   el('player').hidden=true
   el('library').hidden=false
-  if(previous){
-    renderStats(previous)
-    previous.focus()
-  }
+  if(previous)previous.focus()
 }
 var catalog=null, folder=''
 function parentOf(name){return name.slice(0,Math.max(0,name.lastIndexOf('/')))}
@@ -560,7 +534,6 @@ function changeMovie(step){
   var button=movies[next]
   if(player.hidden)return button.focus()
   if(button===previous)return
-  if(diagnostics)traceChannel((step>0?'CH+':'CH−')+' → '+(next+1)+'/'+movies.length)
   // Keep Back one step away from the library even after several switches.
   history.replaceState({folder:folder,movieId:button.movie.id},'')
   playMovie(button.movie,button,false)
@@ -579,30 +552,6 @@ function channelStep(e,k){
   if(k===428||e.key==='ChannelDown'||e.key==='MediaTrackPrevious'||(remote&&(k===34||e.key==='PageDown')))return -1
   return 0
 }
-var diagnostics=remote, stats=newStats()
-function newStats(){
-  return {down:0,up:0,motion:0,wheel:0,last:'—',channels:[]}
-}
-function renderStats(button){
-  var old=el('diagnostics')
-  if(old)old.remove()
-  if(!diagnostics)return
-  var summary=document.createElement('span')
-  summary.id='diagnostics'
-  summary.textContent='Пульт · нажатия '+stats.down+' · отпускания '+stats.up+' · движения '+stats.motion+' · колесо '+stats.wheel+
-    '\nЭкран: '+(stats.screen||'окно')+' · Захват: '+(stats.cursor||'—')+' · '+stats.last
-  if(stats.channels.length)summary.textContent+='\n'+stats.channels.join(' · ')
-  button.appendChild(summary)
-}
-function traceChannel(message){
-  stats.channels.push(message)
-  stats.channels=stats.channels.slice(-8)
-}
-function traceKey(e,k){
-  if(!diagnostics||player.hidden||[8,13,27,461,10009].indexOf(k)>=0)return
-  stats[e.type==='keydown'?'down':'up']++
-  stats.last=e.type+' '+k
-}
 window.addEventListener('keydown',function(e){
   if(e.key==='Meta'||e.keyCode===91||e.keyCode===93)return
   var k=remoteKey(e)
@@ -611,7 +560,6 @@ window.addEventListener('keydown',function(e){
     if(!e.repeat)history.back()
     return
   }
-  traceKey(e,k)
   if(!player.hidden&&tracks&&!e.metaKey&&!e.ctrlKey&&!e.altKey){
     if(k===84||e.code==='KeyT'||k===457||k===10221){
       e.preventDefault()
@@ -634,7 +582,6 @@ window.addEventListener('keydown',function(e){
   }
   var channel=channelStep(e,k)
   if(channel&&!e.altKey&&!e.ctrlKey){
-    if(diagnostics&&!player.hidden)traceChannel('↓'+k+(e.repeat?' повт.':''))
     e.preventDefault()
     lastKey=Date.now()
     document.body.classList.add('keys')
@@ -714,9 +661,6 @@ document.addEventListener('mousemove',function(e){
   var step=Math.abs(dy)>=Math.abs(dx)?(dy>0?40:38):(dx>0?39:37)
   if(!player.hidden){
     if(now-menuExitAt<450)return
-    if(diagnostics){
-      stats.motion++
-    }
     if(now-lastKey<300||hold||pendingTap)return
   }
   if(step!==direction||now-lastMove>120||now-lastStep>400){
@@ -735,10 +679,6 @@ window.addEventListener('wheel',function(e){
       lastStep=Date.now()
     }
     return
-  }
-  if(diagnostics&&!player.hidden){
-    stats.wheel++
-    stats.last='ΔX '+e.deltaX+' · ΔY '+e.deltaY
   }
   // Samsung emits wheel events alongside CH presses, sometimes before keydown.
   if(!player.hidden)e.preventDefault()
