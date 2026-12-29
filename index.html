@@ -112,7 +112,11 @@ film.onloadedmetadata=function(){
   if(at>0&&at<film.duration)film.currentTime=at
   resumePending=false
 }
-film.onended=film.onseeked=savePosition
+film.onended=savePosition
+film.onseeked=function(){
+  savePosition()
+  if(diagnostics&&!player.hidden)traceChannel('позиция '+clock(movieTime()))
+}
 window.addEventListener('pagehide',savePosition)
 document.addEventListener('visibilitychange',function(){
   if(document.hidden)savePosition()
@@ -272,6 +276,7 @@ window.addEventListener('keyup',function(e){
   var k=remoteKey(e)
   traceKey(e,k)
   if(heldChannel===k)heldChannel=0
+  if(diagnostics&&!player.hidden&&channelStep(e,k))traceChannel('↑'+k)
   if(!hold||hold.key!==k)return
   if(hold.channel){
     e.preventDefault()
@@ -283,7 +288,9 @@ function seekBy(step,seconds){
   if(player.hidden||!trackPanel.hidden||!isFinite(duration)||duration<=0)return
   var label=seconds===300?'5 мин':seconds+' с'
   el('speed').textContent=step<0?'← '+label:label+' →'
-  var target=Math.max(0,Math.min(duration,movieTime()+step*seconds))
+  var before=movieTime()
+  var target=Math.max(0,Math.min(duration,before+step*seconds))
+  if(diagnostics)traceChannel('перемотка '+clock(before)+' → '+clock(target))
   if(direct)direct.seek(target)
   else film.currentTime=target
   updateTime()
@@ -323,7 +330,7 @@ function beginSeek(key,step,channel,repeat){
     }
   }
   // Discard late auto-repeats after release, blur or a direction change.
-  if(repeat&&(!channel||now-lastChannelEvent<750))return
+  if(repeat&&(!channel||now-lastChannelEvent<repeatGap))return
   var second=channel&&pendingTap&&pendingTap.step===step&&now-pendingTap.time<=doubleTapMs
   if(pendingTap&&!second)seekBy(pendingTap.step,10)
   resetSeek()
@@ -558,11 +565,7 @@ function changeMovie(step){
   var button=movies[next]
   if(player.hidden)return button.focus()
   if(button===previous)return
-  if(diagnostics){
-    stats.channels.push((step>0?'CH+':'CH−')+' → '+(next+1)+'/'+movies.length)
-    stats.channels=stats.channels.slice(-5)
-    renderStats()
-  }
+  if(diagnostics)traceChannel((step>0?'CH+':'CH−')+' → '+(next+1)+'/'+movies.length)
   // Keep Back one step away from the library even after several switches.
   history.replaceState({folder:folder,movieId:button.movie.id},'')
   playMovie(button.movie,button,false)
@@ -587,6 +590,11 @@ function renderStats(){
   el('diagnostics').textContent='В плеере · keydown '+stats.down+' · keyup '+stats.up+' · mousemove '+stats.motion+' · wheel '+stats.wheel+' · '+stats.last
   el('diagnostics').textContent+=' | Экран: '+(stats.screen||'окно')+' · Захват: '+(stats.cursor||'—')
   if(stats.channels.length)el('diagnostics').textContent+=' | '+stats.channels.join(' · ')
+}
+function traceChannel(message){
+  stats.channels.push(message)
+  stats.channels=stats.channels.slice(-8)
+  renderStats()
 }
 function traceKey(e,k){
   if(!diagnostics||player.hidden||[8,13,27,461,10009].indexOf(k)>=0)return
@@ -626,6 +634,7 @@ window.addEventListener('keydown',function(e){
   }
   var channel=channelStep(e,k)
   if(channel&&!e.altKey&&!e.ctrlKey){
+    if(diagnostics&&!player.hidden)traceChannel('↓'+k+(e.repeat?' повт.':''))
     e.preventDefault()
     lastKey=Date.now()
     document.body.classList.add('keys')
@@ -646,9 +655,9 @@ window.addEventListener('keydown',function(e){
       beginSeek(k,k===37?-1:1,false,e.repeat)
       return
     }
-    // Extra unidentified TV key events must not cancel a pending channel tap.
-    if(!k||e.key==='Unidentified'&&k===229)return
-    if(!pendingTap&&(remote||(k!==37&&k!==39)))resetSeek()
+    // Keep CH state through unrelated key events emitted by TV firmware.
+    if(!k)return
+    if(hold&&!hold.channel&&(remote||(k!==37&&k!==39)))resetSeek()
     if([27,8,10009,461].indexOf(k)>=0||e.key==='BrowserBack'||e.key==='GoBack'){
       e.preventDefault()
       if(!e.repeat)back()

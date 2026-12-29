@@ -13,6 +13,7 @@
 !/check.mjs
 !/check-mkv.mjs
 !/check-tracks.mjs
+!/check-remote.mjs
 !/.config.example
 !/config.mjs
 !/check-config.mjs
