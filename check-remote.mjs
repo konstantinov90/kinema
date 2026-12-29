@@ -38,6 +38,7 @@ function key(type,keyCode=428,repeat=false){
 function tap(){key('keydown');key('keyup')}
 
 key('keydown')
+assert.equal(film.currentTime,590,'first step on keydown')
 key('wheel',0)
 key('keydown',255)
 key('keyup')
@@ -57,7 +58,7 @@ tick(120)
 tap()
 tick(500)
 assert.deepEqual(switches,[-1])
-assert.equal(film.currentTime,570,'double tap preserves position')
+assert.equal(film.currentTime,560,'double tap seeks exactly once before switching')
 key('keydown')
 for(let i=0;i<20;i++){tick(100);key('keydown',428,true)}
 const position=film.currentTime

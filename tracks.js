@@ -287,6 +287,7 @@ function openDirect(url,at,autoplay,generation){
   state.seek=function(to){
     removeCaptions()
     if(!resumePending)state.play=!film.paused
+    state.seeking=true
     state.forwardFrom=to>movieTime()?state.origin:-1
     resumePending=true
     state.target=Math.min(to,Math.max(0,tracks.duration-0.1))
@@ -295,7 +296,8 @@ function openDirect(url,at,autoplay,generation){
     film.load()
     request.abort()
     clearTimeout(timer)
-    timer=setTimeout(load,350)
+    if(hold&&hold.repeating)timer=setTimeout(load,350)
+    else load()
   }
   film.removeAttribute('src')
   film.load()

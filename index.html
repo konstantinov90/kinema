@@ -30,6 +30,7 @@ header h1{margin-right:auto}
 #info{overflow-wrap:anywhere;margin:.6em 0}
 #up{font-size:.85em;margin-bottom:.5em}
 small{font-size:20px;line-height:2.88;float:right;opacity:.75;margin-left:1em}
+#diagnostics{display:block;font-size:22px;line-height:1.4;margin-top:12px;border-top:1px solid currentColor;padding-top:8px;white-space:pre-line}
 .resume:empty{display:none}
 .resume{display:block;font-size:22px;margin-top:8px;opacity:.85}
 p{color:#c3d2e0}
@@ -58,7 +59,6 @@ video::cue{background-color:rgba(0,0,0,.7);color:white}
 <button id="english" aria-pressed="false" aria-label="Всегда включать английскую озвучку и субтитры при наличии" title="Всегда включать английскую озвучку и субтитры при наличии">Английский · выкл</button>
 <button id="refresh">Обновить</button></header>
 <p id="hint" hidden>Стрелки — выбор · OK — открыть · В плеере CH± — перемотка · дважды — смена фильма</p>
-<div id="diagnostics" aria-live="polite"></div>
 <p id="info">Загрузка…</p>
 <button id="up" hidden>← На уровень выше</button>
 <div id="folders"></div>
@@ -90,7 +90,8 @@ function markPosition(button){
   button.querySelector('.resume').textContent=at?'Продолжить с '+clock(at):''
 }
 function savePosition(){
-  if(!currentMovie||resumePending||!film.readyState||film.error)return
+  var pendingDirect=direct&&direct.target!==null&&direct.seeking
+  if(!currentMovie||(!pendingDirect&&(resumePending||!film.readyState||film.error)))return
   var at=film.ended?0:Math.floor(movieTime())
   if(at===savedSecond)return
   try{
@@ -111,6 +112,10 @@ film.onloadedmetadata=function(){
   }
   if(at>0&&at<film.duration)film.currentTime=at
   resumePending=false
+}
+// Direct MKV skips replace the video source and may never fire seeked.
+film.onloadeddata=function(){
+  if(diagnostics&&direct&&!player.hidden)traceChannel('позиция '+clock(movieTime()))
 }
 film.onended=savePosition
 film.onseeked=function(){
@@ -149,7 +154,6 @@ function lockedElement(){
 function cursorStatus(value){
   if(!diagnostics)return
   stats.cursor=value
-  renderStats()
 }
 function releaseCursor(){
   lockTarget=null
@@ -216,7 +220,6 @@ function changeScreen(enter){
 function screenChanged(){
   if(diagnostics&&fullscreen()){
     stats.screen=fullscreen()===film?'видео':'панель'
-    renderStats()
   }
   if(!fullscreen())releaseCursor()
   resetSeek()
@@ -297,34 +300,24 @@ function seekBy(step,seconds){
   reveal()
   return target>0&&target<duration
 }
-function expireSeek(){
-  // Missing keyup must never keep a fast seek running.
-  var press=hold
-  resetSeek()
-  if(press&&press.channel&&!press.repeating)seekBy(press.step,press.second?20:10)
-}
 function beginSeek(key,step,channel,repeat){
   var now=Date.now()
   if(hold&&hold.key===key&&hold.channel===channel){
     // Some remotes omit the repeat flag. Once seen, trust it for this hold.
     var gap=now-hold.last
     if((hold.flagged&&!repeat)||gap>(hold.multiple?repeatGap:750)){
-      expireSeek()
+      resetSeek()
     }else{
       hold.flagged=hold.flagged||repeat
       hold.multiple=true
       hold.last=now
       clearTimeout(holdTimeout)
-      holdTimeout=setTimeout(expireSeek,repeatGap)
+      holdTimeout=setTimeout(resetSeek,repeatGap)
       var elapsed=now-hold.start
       if(elapsed<holdMs||now-hold.lastStep<seekInterval)return
       hold.lastStep=now
       hold.repeating=true
       var seconds=elapsed>=5000?300:elapsed>=3000?120:elapsed>=1800?60:elapsed>=900?30:10
-      if(hold.second){
-        seconds+=10
-        hold.second=false
-      }
       seekBy(step,seconds)
       return
     }
@@ -332,25 +325,23 @@ function beginSeek(key,step,channel,repeat){
   // Discard late auto-repeats after release, blur or a direction change.
   if(repeat&&(!channel||now-lastChannelEvent<repeatGap))return
   var second=channel&&pendingTap&&pendingTap.step===step&&now-pendingTap.time<=doubleTapMs
-  if(pendingTap&&!second)seekBy(pendingTap.step,10)
   resetSeek()
   hold={key:key,step:step,start:now,last:now,lastStep:now,channel:channel,second:second}
-  if(!channel)seekBy(step,10)
-  holdTimeout=setTimeout(expireSeek,750)
+  if(!second)seekBy(step,10)
+  holdTimeout=setTimeout(resetSeek,750)
 }
 function finishChannel(){
   var press=hold
   resetSeek()
   if(press.repeating)return
-  if(Date.now()-press.start>=holdMs)return seekBy(press.step,press.second?20:10)
+  if(Date.now()-press.start>=holdMs){
+    if(press.second)seekBy(press.step,10)
+    return
+  }
   if(press.second)return changeMovie(press.step)
-  // Wait for a second tap before changing the current film's saved position.
+  // The first step already happened on keydown. Only remember the double-tap window.
   pendingTap={step:press.step,time:Date.now()}
-  tapTimer=setTimeout(function(){
-    pendingTap=null
-    seekBy(press.step,10)
-    tapTimer=setTimeout(resetSeek,1000)
-  },doubleTapMs)
+  tapTimer=setTimeout(function(){pendingTap=null},doubleTapMs)
 }
 function playbackChanged(){
   if(film.paused)savePosition()
@@ -387,6 +378,7 @@ function playMovie(item,button,fromClick){
     savePosition()
     markPosition(previous)
   }
+  if(player.hidden)stats=newStats()
   clearTracks()
   previous=button
   currentMovie=item
@@ -437,7 +429,10 @@ function showLibrary(){
   film.load()
   el('player').hidden=true
   el('library').hidden=false
-  if(previous)previous.focus()
+  if(previous){
+    renderStats(previous)
+    previous.focus()
+  }
 }
 var catalog=null, folder=''
 function parentOf(name){return name.slice(0,Math.max(0,name.lastIndexOf('/')))}
@@ -584,25 +579,30 @@ function channelStep(e,k){
   if(k===428||e.key==='ChannelDown'||e.key==='MediaTrackPrevious'||(remote&&(k===34||e.key==='PageDown')))return -1
   return 0
 }
-var diagnostics=/[?&]keys=1(?:&|$)/.test(location.search)
-var stats={down:0,up:0,motion:0,wheel:0,last:'—',channels:[]}
-function renderStats(){
-  el('diagnostics').textContent='В плеере · keydown '+stats.down+' · keyup '+stats.up+' · mousemove '+stats.motion+' · wheel '+stats.wheel+' · '+stats.last
-  el('diagnostics').textContent+=' | Экран: '+(stats.screen||'окно')+' · Захват: '+(stats.cursor||'—')
-  if(stats.channels.length)el('diagnostics').textContent+=' | '+stats.channels.join(' · ')
+var diagnostics=remote, stats=newStats()
+function newStats(){
+  return {down:0,up:0,motion:0,wheel:0,last:'—',channels:[]}
+}
+function renderStats(button){
+  var old=el('diagnostics')
+  if(old)old.remove()
+  if(!diagnostics)return
+  var summary=document.createElement('span')
+  summary.id='diagnostics'
+  summary.textContent='Пульт · нажатия '+stats.down+' · отпускания '+stats.up+' · движения '+stats.motion+' · колесо '+stats.wheel+
+    '\nЭкран: '+(stats.screen||'окно')+' · Захват: '+(stats.cursor||'—')+' · '+stats.last
+  if(stats.channels.length)summary.textContent+='\n'+stats.channels.join(' · ')
+  button.appendChild(summary)
 }
 function traceChannel(message){
   stats.channels.push(message)
   stats.channels=stats.channels.slice(-8)
-  renderStats()
 }
 function traceKey(e,k){
   if(!diagnostics||player.hidden||[8,13,27,461,10009].indexOf(k)>=0)return
   stats[e.type==='keydown'?'down':'up']++
   stats.last=e.type+' '+k
-  renderStats()
 }
-if(diagnostics)renderStats()
 window.addEventListener('keydown',function(e){
   if(e.key==='Meta'||e.keyCode===91||e.keyCode===93)return
   var k=remoteKey(e)
@@ -716,7 +716,6 @@ document.addEventListener('mousemove',function(e){
     if(now-menuExitAt<450)return
     if(diagnostics){
       stats.motion++
-      renderStats()
     }
     if(now-lastKey<300||hold||pendingTap)return
   }
@@ -740,7 +739,6 @@ window.addEventListener('wheel',function(e){
   if(diagnostics&&!player.hidden){
     stats.wheel++
     stats.last='ΔX '+e.deltaX+' · ΔY '+e.deltaY
-    renderStats()
   }
   // Samsung emits wheel events alongside CH presses, sometimes before keydown.
   if(!player.hidden)e.preventDefault()
