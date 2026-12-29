@@ -13,7 +13,10 @@ button:focus{outline:3px solid white;outline-offset:3px}
 /* Some TV browsers ignore cursor:none but render a custom cursor. */
 .remote #player,.remote #player *{cursor:url("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7") 0 0,none!important}
 .remote.moving{cursor:default}
-.remote #film{pointer-events:none}
+/* The fullscreen video must remain the hit target for cursor styles. */
+html.tvPlayback,html.tvPlayback body,html.tvPlayback #film{cursor:none!important}
+html.tvPlayback #film::backdrop{cursor:none!important}
+html.tvPlayback #film::-webkit-media-controls{cursor:none!important}
 #tvPointer{display:none;position:absolute;z-index:5;pointer-events:none;width:18px;height:18px;border:3px solid white;border-radius:50%;box-shadow:0 0 4px black;transform:translate(-50%,-50%)}
 .remote.moving #tvPointer{display:block}
 header button{font-size:.85em;margin-left:.7em}
@@ -136,15 +139,34 @@ var samsung=/Tizen|SamsungBrowser.*TV|Samsung.*Smart[- ]?TV/i.test(navigator.use
 var nativeVideo=samsung?!/[?&]native=0(?:&|$)/.test(location.search):/[?&]native=1(?:&|$)/.test(location.search)
 var menuExitAt=0
 var cursorTimer, lockTarget=null
+function lockedElement(){
+  return document.pointerLockElement||document.webkitPointerLockElement
+}
+function cursorStatus(value){
+  if(!diagnostics)return
+  stats.cursor=value
+  renderStats()
+}
 function releaseCursor(){
   lockTarget=null
-  if(document.pointerLockElement&&document.exitPointerLock)document.exitPointerLock()
+  var exit=document.exitPointerLock||document.webkitExitPointerLock
+  if(lockedElement()&&exit)exit.call(document)
 }
-document.addEventListener('pointerlockchange',function(){
+function cursorLockChanged(){
   point=null
-  if(document.pointerLockElement&&!lockTarget)releaseCursor()
+  if(lockedElement()&&!lockTarget)return releaseCursor()
+  if(lockTarget)cursorStatus(lockedElement()?'активен':'потерян')
   hideCursor()
-})
+}
+function cursorLockFailed(error){
+  if(!lockTarget)return
+  lockTarget=null
+  cursorStatus(error&&error.name||'отклонён')
+}
+document.addEventListener('pointerlockchange',cursorLockChanged)
+document.addEventListener('webkitpointerlockchange',cursorLockChanged)
+document.addEventListener('pointerlockerror',cursorLockFailed)
+document.addEventListener('webkitpointerlockerror',cursorLockFailed)
 window.addEventListener('pagehide',releaseCursor)
 function hideCursor(){
   clearTimeout(cursorTimer)
@@ -172,13 +194,15 @@ function changeScreen(enter){
   }
   if(enter)menuExitAt=0
   else releaseCursor()
-  if(enter&&samsung&&target.requestPointerLock){
+  var requestLock=target.requestPointerLock||target.webkitRequestPointerLock
+  if(enter&&samsung)cursorStatus(requestLock?'запрошен':'нет API')
+  if(enter&&samsung&&requestLock){
     // Fullscreen consumes the gesture, so request pointer lock first.
     lockTarget=target
     try{
-      var lock=target.requestPointerLock()
-      if(lock&&lock.catch)lock.catch(function(){lockTarget=null})
-    }catch(err){lockTarget=null}
+      var lock=requestLock.call(target)
+      if(lock&&lock.catch)lock.catch(cursorLockFailed)
+    }catch(err){cursorLockFailed(err)}
   }
   try{
     var result=method.call(target)
@@ -186,6 +210,10 @@ function changeScreen(enter){
   }catch(err){failed()}
 }
 function screenChanged(){
+  if(diagnostics&&fullscreen()){
+    stats.screen=fullscreen()===film?'видео':'панель'
+    renderStats()
+  }
   if(!fullscreen())releaseCursor()
   resetSeek()
   hideCursor()
@@ -355,6 +383,8 @@ function playMovie(item,button,fromClick){
   clearTracks()
   previous=button
   currentMovie=item
+  if(samsung)document.documentElement.classList.add('tvPlayback')
+  hideCursor()
   resumePending=true
   savedSecond=-1
   el('library').hidden=true
@@ -386,6 +416,7 @@ function back(){
   if(!el('player').hidden)history.back()
 }
 function showLibrary(){
+  document.documentElement.classList.remove('tvPlayback')
   releaseCursor()
   resetSeek()
   savePosition()
@@ -554,6 +585,7 @@ var diagnostics=/[?&]keys=1(?:&|$)/.test(location.search)
 var stats={down:0,up:0,motion:0,wheel:0,last:'—',channels:[]}
 function renderStats(){
   el('diagnostics').textContent='В плеере · keydown '+stats.down+' · keyup '+stats.up+' · mousemove '+stats.motion+' · wheel '+stats.wheel+' · '+stats.last
+  el('diagnostics').textContent+=' | Экран: '+(stats.screen||'окно')+' · Захват: '+(stats.cursor||'—')
   if(stats.channels.length)el('diagnostics').textContent+=' | '+stats.channels.join(' · ')
 }
 function traceKey(e,k){
@@ -651,7 +683,7 @@ window.addEventListener('keydown',function(e){
 // Some TV browsers send a burst of mouse events instead of a D-pad key.
 document.addEventListener('mousemove',function(e){
   var old=point, now=Date.now()
-  if(document.pointerLockElement){
+  if(lockedElement()){
     old=old||{x:innerWidth/2,y:innerHeight/2}
     point={x:Math.max(0,Math.min(innerWidth,old.x+e.movementX)),y:Math.max(0,Math.min(innerHeight,old.y+e.movementY))}
   }else point={x:e.clientX,y:e.clientY}
